@@ -3,66 +3,41 @@
 //   - AI-Optimized HTTP Base Access Model (/.well-known/harness-spi.json, /llms.txt, /openapi.json, /v0.1/*)
 //   - Hybrid Semantic (Workers AI + Vectorize v2) + Lexical (D1 FTS5 BM25) RRF Search (/v0.1/search)
 //   - Immutable SemVer Contract Archive backed by R2 + D1 (/v0.1/contracts/<slug>/<semver>/*)
-//   - Hybrid Community Publishing (/api/v0.1/publish) & Federated Domain Index (/api/v0.1/federate + Cron)
-//   - OKF 0.2 Documentation Portal via Workers Static Assets (env.ASSETS)
+//   - Publisher OIDC/GitHub Auth, Domain Verification, Deprecate/Yank & Provider Attestations
+//   - Hardened Federated Domain Index (/api/v0.1/federate* + Cron)
+//   - OKF 0.2 Documentation Portal & Live Web Registry Explorer (/registry) via Workers Static Assets
 
-const SPI_VERSION = '0.2';
-const CATALOG_VERSION = '0.8.0';
-const CORS_HEADERS: Record<string, string> = {
-  'access-control-allow-origin': '*',
-  'access-control-allow-methods': 'GET, HEAD, POST, OPTIONS',
-  'access-control-allow-headers': 'Accept, Content-Type, Authorization, If-None-Match',
-};
+import { authenticatePublisher, checkRateLimit, handleAuthRoute } from './auth';
+import {
+  handleFederationRoute,
+  syncFederatedDomain,
+  type FederationCatalogUpsertInput,
+  type FederationDeps,
+  type FederationDomainRecord,
+} from './federation';
+import { handleLifecycleRoute } from './lifecycle';
+import { safeFetchText } from './ssrf';
+import { lintContractServer, checkBreakingChangesDeep, selectLatestFloatingVersion, MAX_CONTRACT_BYTES } from './validation';
+import {
+  type AuthContext,
+  CONTRACT_ID_RE,
+  type CatalogItemRow,
+  CORS_HEADERS,
+  type ContractRevisionRow,
+  SPI_VERSION,
+  type WorkerEnv,
+  classifyNamespace,
+  compareSemver,
+  contractSlug,
+  contractVersionMatchesChannel,
+  jsonResponse,
+  parseJsonArray,
+  parseSemver,
+  respondWithEtag,
+  sha256Hex,
+} from './worker-types';
 
-const CONTRACT_ID_RE =
-  /^(?:(?:@[a-z0-9][a-z0-9-]{0,38}|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)\/)?[a-z][a-z0-9-]{1,62}@(?:[1-9][0-9]*|0\.(?:0|[1-9][0-9]*))$/;
-const SEMVER_RE =
-  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
-
-type WorkerEnv = Env & {
-  REGISTRY_ADMIN_TOKEN?: string;
-};
-
-interface CatalogItemRow {
-  chunk_id: string;
-  kind: string;
-  item_id: string;
-  namespace: string;
-  owner: string | null;
-  revision: string;
-  status: string;
-  trust: string;
-  cardinality: string | null;
-  fail_mode: string | null;
-  title: string;
-  summary: string;
-  url_path: string;
-  r2_key: string;
-  sha256: string;
-  estimated_tokens: number;
-  transports_json: string;
-  languages_json: string;
-  features_json: string;
-  tags_json: string;
-  synonyms_json: string;
-  search_text: string;
-  source_domain: string | null;
-  updated_at: string;
-}
-
-interface FederatedDomainRow {
-  domain: string;
-  well_known_url: string;
-  registry_id: string | null;
-  catalog_version: string | null;
-  verified: number;
-  status: string;
-  contract_count: number;
-  last_etag: string | null;
-  last_synced_at: string | null;
-  last_error: string | null;
-  created_at: string;
-}
+const CATALOG_VERSION = '0.9.0';
 
 function logInfo(message: string, fields: Record<string, unknown> = {}): void {
   console.log(JSON.stringify({ level: 'info', message, ...fields }));
@@ -70,104 +45,6 @@ function logInfo(message: string, fields: Record<string, unknown> = {}): void {
 
 function logError(message: string, fields: Record<string, unknown> = {}): void {
   console.error(JSON.stringify({ level: 'error', message, ...fields }));
-}
-
-async function sha256Hex(input: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-async function constantTimeEqual(a: string, b: string): Promise<boolean> {
-  const enc = new TextEncoder();
-  const [ha, hb] = await Promise.all([
-    crypto.subtle.digest('SHA-256', enc.encode(a)),
-    crypto.subtle.digest('SHA-256', enc.encode(b)),
-  ]);
-  const ua = new Uint8Array(ha);
-  const ub = new Uint8Array(hb);
-  let diff = 0;
-  for (let i = 0; i < ua.length; i += 1) {
-    diff |= ua[i] ^ ub[i];
-  }
-  return diff === 0;
-}
-
-function parseJsonArray(raw: string | null | undefined): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.map(String) : [];
-  } catch {
-    return [];
-  }
-}
-
-function contractSlug(id: string): string {
-  return id.replace(/\//g, '__');
-}
-
-function classifyNamespace(id: string): {
-  tier: 'core' | 'org' | 'domain';
-  owner: string | null;
-  name: string;
-  epoch: string;
-  major: number;
-  minor: number | null;
-  preReleaseChannel: boolean;
-} {
-  const at = id.lastIndexOf('@');
-  const epoch = id.slice(at + 1);
-  const preReleaseChannel = epoch.startsWith('0.');
-  const major = preReleaseChannel ? 0 : Number(epoch);
-  const minor = preReleaseChannel ? Number(epoch.slice(2)) : null;
-  const stem = id.slice(0, at);
-  const slash = stem.indexOf('/');
-  const base = { epoch, major, minor, preReleaseChannel };
-  if (slash === -1) return { ...base, tier: 'core', owner: null, name: stem };
-  const prefix = stem.slice(0, slash);
-  const name = stem.slice(slash + 1);
-  return { ...base, tier: prefix.startsWith('@') ? 'org' : 'domain', owner: prefix, name };
-}
-
-function parseSemver(v: string): { major: number; minor: number; patch: number; prerelease: string[]; raw: string } | null {
-  const raw = String(v || '').trim();
-  const m = raw.match(SEMVER_RE);
-  if (!m) return null;
-  return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]), prerelease: m[4] ? m[4].split('.') : [], raw };
-}
-
-function compareSemver(a: string, b: string): number {
-  const pa = parseSemver(a);
-  const pb = parseSemver(b);
-  if (!pa || !pb) return 0;
-  if (pa.major !== pb.major) return pa.major - pb.major;
-  if (pa.minor !== pb.minor) return pa.minor - pb.minor;
-  if (pa.patch !== pb.patch) return pa.patch - pb.patch;
-  if (pa.prerelease.length === 0 && pb.prerelease.length === 0) return 0;
-  if (pa.prerelease.length === 0) return 1;
-  if (pb.prerelease.length === 0) return -1;
-  for (let i = 0; i < Math.max(pa.prerelease.length, pb.prerelease.length); i += 1) {
-    if (i >= pa.prerelease.length) return -1;
-    if (i >= pb.prerelease.length) return 1;
-    const ai = pa.prerelease[i];
-    const bi = pb.prerelease[i];
-    if (ai === bi) continue;
-    const an = /^\d+$/.test(ai);
-    const bn = /^\d+$/.test(bi);
-    if (an && bn) return Number(ai) - Number(bi);
-    if (an) return -1;
-    if (bn) return 1;
-    return ai < bi ? -1 : 1;
-  }
-  return 0;
-}
-
-function contractVersionMatchesChannel(contractId: string, version: string): boolean {
-  const ns = classifyNamespace(contractId);
-  const sv = parseSemver(version);
-  if (!sv) return false;
-  if (ns.major > 0) return sv.major === ns.major;
-  return sv.major === 0 && sv.minor === ns.minor;
 }
 
 function estimateTokens(str: string): number {
@@ -240,37 +117,98 @@ function renderMarkdown(urlPath: string, data: Record<string, unknown>): string 
   return `# ${String(data.title || data.name || data.id || urlPath)}\n\n\`\`\`json\n${JSON.stringify(data, null, 2)}\n\`\`\`\n`;
 }
 
-async function respondWithEtag(
-  request: Request,
-  body: string,
-  contentType: string,
-  status = 200,
-  extraHeaders: Record<string, string> = {},
-): Promise<Response> {
-  const hash = (await sha256Hex(body)).slice(0, 24);
-  const etag = `"spi-${hash}"`;
-  const headers: Record<string, string> = {
-    ...CORS_HEADERS,
-    'content-type': contentType,
-    etag,
-    vary: 'Accept',
-    'cache-control': 'public, max-age=60, must-revalidate',
-    ...extraHeaders,
-  };
-  const inm = request.headers.get('if-none-match');
-  if (status === 200 && inm && inm.trim() === etag) {
-    return new Response(null, { status: 304, headers });
+async function buildIntegrityManifestString(env: WorkerEnv): Promise<string> {
+  const rows = await env.DB.prepare('SELECT url_path, sha256 FROM catalog_items ORDER BY url_path ASC')
+    .all<{ url_path: string; sha256: string }>();
+  const files: Record<string, string> = {};
+  for (const r of rows.results || []) files[r.url_path] = r.sha256;
+  const revRows = await env.DB.prepare(
+    'SELECT contract_id, version, contract_sha256, r2_tck_key, tck_sha256 FROM contract_revisions',
+  ).all<{
+    contract_id: string;
+    version: string;
+    contract_sha256: string;
+    r2_tck_key: string | null;
+    tck_sha256: string | null;
+  }>();
+  for (const r of revRows.results || []) {
+    const slug = contractSlug(r.contract_id);
+    if (r.contract_sha256) files[`/v0.1/contracts/${slug}/${r.version}/contract.json`] = r.contract_sha256;
+    if (r.r2_tck_key && r.tck_sha256) files[`/v0.1/contracts/${slug}/${r.version}/tck.json`] = r.tck_sha256;
   }
-  return new Response(request.method === 'HEAD' ? null : body, { status, headers });
+  return `${JSON.stringify({ spiVersion: SPI_VERSION, algorithm: 'sha256', count: Object.keys(files).length, files }, null, 2)}\n`;
 }
 
-function jsonResponse(
-  request: Request,
-  payload: unknown,
-  status = 200,
-  extraHeaders: Record<string, string> = {},
-): Promise<Response> {
-  return respondWithEtag(request, `${JSON.stringify(payload, null, 2)}\n`, 'application/json; charset=utf-8', status, extraHeaders);
+async function signIntegrityPayloadEd25519(
+  rawIntegrity: string,
+  env: WorkerEnv,
+): Promise<{
+  readonly spiVersion: string;
+  readonly kid: string;
+  readonly alg: 'EdDSA';
+  readonly target: '/v0.1/integrity.json';
+  readonly payloadSha256: string;
+  readonly signature: string;
+  readonly signedAt: string;
+} | null> {
+  if (!env.REGISTRY_SIGNING_PRIVATE_JWK) return null;
+  try {
+    const privateJwk = JSON.parse(env.REGISTRY_SIGNING_PRIVATE_JWK) as JsonWebKey;
+    const key = await crypto.subtle.importKey('jwk', privateJwk, { name: 'Ed25519' }, false, ['sign']);
+    const sigBuf = await crypto.subtle.sign('Ed25519', key, new TextEncoder().encode(rawIntegrity));
+    const bytes = new Uint8Array(sigBuf);
+    let bin = '';
+    for (const b of bytes) bin += String.fromCharCode(b);
+    const sigB64Url = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+    return {
+      spiVersion: SPI_VERSION,
+      kid: env.REGISTRY_SIGNING_KID || 'registry-ed25519-1',
+      alg: 'EdDSA',
+      target: '/v0.1/integrity.json',
+      payloadSha256: await sha256Hex(rawIntegrity),
+      signature: sigB64Url,
+      signedAt: new Date().toISOString(),
+    };
+  } catch (err) {
+    logError('ed25519 signing failed', { error: err instanceof Error ? err.message : String(err) });
+    return null;
+  }
+}
+
+function getSigningPublicJwks(env: WorkerEnv): { readonly keys: readonly Record<string, unknown>[] } | null {
+  if (!env.REGISTRY_SIGNING_PUBLIC_JWK) return null;
+  try {
+    const pub = JSON.parse(env.REGISTRY_SIGNING_PUBLIC_JWK) as Record<string, unknown>;
+    return {
+      keys: [
+        {
+          kid: env.REGISTRY_SIGNING_KID || (typeof pub.kid === 'string' ? pub.kid : 'registry-ed25519-1'),
+          kty: 'OKP',
+          crv: 'Ed25519',
+          alg: 'EdDSA',
+          use: 'sig',
+          x: pub.x,
+        },
+      ],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function makeFederationDeps(): FederationDeps<WorkerEnv> {
+  return {
+    safeFetch: safeFetchText,
+    upsertCatalogItem: (e, item: FederationCatalogUpsertInput) => upsertCatalogItem(e, item),
+    lintContract: (c, t) => lintContractServer(c, t),
+    checkBreakingChanges: (o, n) => checkBreakingChangesDeep(o, n),
+    checkRateLimit: (e, key, maxReq, winSec) => checkRateLimit(e, key, maxReq, winSec),
+    authenticatePublisher: (req, e) => authenticatePublisher(req, e),
+    sha256Hex,
+    classifyNamespace,
+    contractSlug,
+    CONTRACT_ID_RE,
+  };
 }
 
 async function generateEmbedding(env: WorkerEnv, text: string): Promise<number[] | null> {
@@ -414,72 +352,6 @@ async function upsertCatalogItem(
   return { sha256: hash, vectorized };
 }
 
-function checkBreakingChanges(oldC: Record<string, unknown>, newC: Record<string, unknown>): string[] {
-  const breaking: string[] = [];
-  if (oldC.cardinality !== newC.cardinality) {
-    breaking.push(`Cardinality changed (${String(oldC.cardinality)} -> ${String(newC.cardinality)})`);
-  }
-  if (oldC.failMode === 'fail-closed' && newC.failMode === 'fail-open') {
-    breaking.push('Security weakening: failMode changed from fail-closed to fail-open');
-  }
-  const oldReqFeat = new Set<string>(Array.isArray((oldC.features as { required?: string[] })?.required) ? (oldC.features as { required: string[] }).required : []);
-  const newReqFeat = new Set<string>(Array.isArray((newC.features as { required?: string[] })?.required) ? (newC.features as { required: string[] }).required : []);
-  for (const f of oldReqFeat) if (!newReqFeat.has(f)) breaking.push(`Removed required feature "${f}"`);
-  for (const f of newReqFeat) if (!oldReqFeat.has(f)) breaking.push(`Added required feature "${f}" on same major`);
-
-  const oldOps = (oldC.operations || {}) as Record<string, { required?: boolean; inputSchema?: { required?: string[] }; outputSchema?: { required?: string[] } }>;
-  const newOps = (newC.operations || {}) as Record<string, { required?: boolean; inputSchema?: { required?: string[] }; outputSchema?: { required?: string[] } }>;
-  for (const [opName, oldOp] of Object.entries(oldOps)) {
-    const newOp = newOps[opName];
-    if (!newOp) {
-      breaking.push(`Removed operation "${opName}"`);
-      continue;
-    }
-    if (!oldOp.required && newOp.required) breaking.push(`Operation "${opName}" changed from optional to required`);
-    const oldIn = new Set(oldOp.inputSchema?.required || []);
-    for (const reqField of newOp.inputSchema?.required || []) {
-      if (!oldIn.has(reqField)) breaking.push(`Operation "${opName}" added required input field "${reqField}"`);
-    }
-    const newOut = new Set(newOp.outputSchema?.required || []);
-    for (const reqField of oldOp.outputSchema?.required || []) {
-      if (!newOut.has(reqField)) breaking.push(`Operation "${opName}" removed required output field "${reqField}"`);
-    }
-  }
-  for (const [opName, newOp] of Object.entries(newOps)) {
-    if (!oldOps[opName] && newOp.required) breaking.push(`Added required operation "${opName}" on same major`);
-  }
-  return breaking;
-}
-
-async function authenticateRequest(
-  request: Request,
-  env: WorkerEnv,
-): Promise<{ ok: true; isAdmin: boolean; handle: string; allowedPrefixes: string[]; trust: string } | { ok: false; error: string }> {
-  const auth = request.headers.get('authorization') || '';
-  if (!auth.startsWith('Bearer ')) {
-    return { ok: false, error: 'Missing Authorization: Bearer <token>' };
-  }
-  const token = auth.slice('Bearer '.length).trim();
-  if (!token) return { ok: false, error: 'Empty bearer token' };
-
-  if (env.REGISTRY_ADMIN_TOKEN && (await constantTimeEqual(token, env.REGISTRY_ADMIN_TOKEN))) {
-    return { ok: true, isAdmin: true, handle: 'admin', allowedPrefixes: ['*'], trust: 'official' };
-  }
-
-  const tokenHash = await sha256Hex(token);
-  const pub = await env.DB.prepare('SELECT handle, allowed_prefixes_json, trust FROM publishers WHERE token_sha256 = ?')
-    .bind(tokenHash)
-    .first<{ handle: string; allowed_prefixes_json: string; trust: string }>();
-  if (!pub) return { ok: false, error: 'Invalid publisher token' };
-  return {
-    ok: true,
-    isAdmin: false,
-    handle: pub.handle,
-    allowedPrefixes: parseJsonArray(pub.allowed_prefixes_json),
-    trust: pub.trust || 'community',
-  };
-}
-
 async function handleHybridSearch(request: Request, env: WorkerEnv, url: URL): Promise<Response> {
   const q = (url.searchParams.get('q') || '').trim();
   const kind = url.searchParams.get('kind') || null;
@@ -490,8 +362,11 @@ async function handleHybridSearch(request: Request, env: WorkerEnv, url: URL): P
   const tag = url.searchParams.get('tag') || null;
   const trust = url.searchParams.get('trust') || null;
   const status = url.searchParams.get('status') || null;
+  const namespace = url.searchParams.get('namespace') || null;
+  const sourceDomain = url.searchParams.get('sourceDomain') || null;
   const maxTokens = url.searchParams.get('maxTokens') ? Math.max(100, Number(url.searchParams.get('maxTokens'))) : null;
   const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit')) || 10));
+  const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
 
   const whereClauses: string[] = ["c.status != 'archived'"];
   const whereBinds: unknown[] = [];
@@ -511,6 +386,14 @@ async function handleHybridSearch(request: Request, env: WorkerEnv, url: URL): P
     whereClauses.push('c.status = ?');
     whereBinds.push(status);
   }
+  if (namespace) {
+    whereClauses.push('c.namespace = ?');
+    whereBinds.push(namespace);
+  }
+  if (sourceDomain) {
+    whereClauses.push('c.source_domain = ?');
+    whereBinds.push(sourceDomain);
+  }
   const whereSql = whereClauses.join(' AND ');
 
   const matchesFacets = (row: CatalogItemRow): boolean => {
@@ -523,18 +406,30 @@ async function handleHybridSearch(request: Request, env: WorkerEnv, url: URL): P
 
   // Pure facet browse when no text query supplied
   if (!q) {
-    const rows = await env.DB.prepare(`SELECT c.* FROM catalog_items c WHERE ${whereSql} ORDER BY c.kind ASC, c.item_id ASC LIMIT 100`)
+    const rows = await env.DB.prepare(`SELECT c.* FROM catalog_items c WHERE ${whereSql} ORDER BY c.kind ASC, c.item_id ASC LIMIT 200`)
       .bind(...whereBinds)
       .all<CatalogItemRow>();
-    const filtered = (rows.results || []).filter(matchesFacets).slice(0, limit);
+    const allMatching = (rows.results || []).filter(matchesFacets);
+    const paged = allMatching.slice(offset, offset + limit);
+    const finalHits = [];
+    let tokenTotal = 0;
+    for (const row of paged) {
+      if (maxTokens && finalHits.length > 0 && tokenTotal + (row.estimated_tokens || 0) > maxTokens) continue;
+      finalHits.push(formatSearchHit(row, 1.0));
+      tokenTotal += row.estimated_tokens || 0;
+    }
+    const hasMore = offset + paged.length < allMatching.length;
     return jsonResponse(request, {
       ok: true,
       mode: 'facet-browse',
       query: '',
-      totalMatches: filtered.length,
-      returned: filtered.length,
-      estimatedTokensTotal: filtered.reduce((s, r) => s + (r.estimated_tokens || 0), 0),
-      results: filtered.map((r) => formatSearchHit(r, 1.0)),
+      filters: { kind, cardinality, transport, lang, feature, tag, trust, status, namespace, sourceDomain, maxTokens, offset },
+      totalMatches: allMatching.length,
+      returned: finalHits.length,
+      hasMore,
+      nextOffset: hasMore ? offset + paged.length : null,
+      estimatedTokensTotal: tokenTotal,
+      results: finalHits,
     });
   }
 
@@ -617,22 +512,26 @@ async function handleHybridSearch(request: Request, env: WorkerEnv, url: URL): P
     .map(([cid, score]) => ({ row: rowsByChunk.get(cid)!, score }))
     .filter((x) => Boolean(x.row));
 
+  const paged = ranked.slice(offset);
   const finalHits = [];
   let tokenTotal = 0;
-  for (const { row, score } of ranked) {
+  for (const { row, score } of paged) {
     if (finalHits.length >= limit) break;
     if (maxTokens && finalHits.length > 0 && tokenTotal + row.estimated_tokens > maxTokens) continue;
     finalHits.push(formatSearchHit(row, score));
     tokenTotal += row.estimated_tokens || 0;
   }
+  const hasMore = offset + finalHits.length < ranked.length;
 
   return jsonResponse(request, {
     ok: true,
     mode: usedSemantic ? 'hybrid-rrf' : 'lexical-bm25',
     query: q,
-    filters: { kind, cardinality, transport, lang, feature, tag, trust, status, maxTokens },
+    filters: { kind, cardinality, transport, lang, feature, tag, trust, status, namespace, sourceDomain, maxTokens, offset },
     totalMatches: ranked.length,
     returned: finalHits.length,
+    hasMore,
+    nextOffset: hasMore ? offset + finalHits.length : null,
     estimatedTokensTotal: tokenTotal,
     results: finalHits,
   });
@@ -666,128 +565,37 @@ function formatSearchHit(r: CatalogItemRow, score: number) {
   };
 }
 
-async function syncSingleFederatedDomain(env: WorkerEnv, domainRow: FederatedDomainRow): Promise<{ ok: boolean; contracts: number; error?: string }> {
-  try {
-    const headers: Record<string, string> = { accept: 'application/json' };
-    if (domainRow.last_etag) headers['if-none-match'] = domainRow.last_etag;
-    const wkResp = await fetch(domainRow.well_known_url, { headers, signal: AbortSignal.timeout(8000) });
-    if (wkResp.status === 304) {
-      await env.DB.prepare('UPDATE federated_domains SET last_synced_at = ?, last_error = NULL WHERE domain = ?')
-        .bind(new Date().toISOString(), domainRow.domain)
-        .run();
-      return { ok: true, contracts: domainRow.contract_count };
-    }
-    if (!wkResp.ok) throw new Error(`HTTP ${wkResp.status} fetching ${domainRow.well_known_url}`);
-    const wk = (await wkResp.json()) as {
-      spiVersion?: string;
-      registryId?: string;
-      catalogVersion?: string;
-      endpoints?: { contracts?: string };
-      integrity?: { manifestUrl?: string };
-    };
-    const origin = new URL(domainRow.well_known_url).origin;
-
-    // Optional integrity map check
-    let integrityFiles: Record<string, string> | null = null;
-    if (wk.integrity?.manifestUrl) {
-      const intResp = await fetch(new URL(wk.integrity.manifestUrl, origin).toString(), { signal: AbortSignal.timeout(6000) });
-      if (intResp.ok) {
-        const parsed = (await intResp.json()) as { files?: Record<string, string> };
-        if (parsed.files) integrityFiles = parsed.files;
-      }
-    }
-
-    const idxUrl = new URL(wk.endpoints?.contracts || '/v0.1/contracts/index.json', origin).toString();
-    const idxResp = await fetch(idxUrl, { signal: AbortSignal.timeout(8000) });
-    if (!idxResp.ok) throw new Error(`HTTP ${idxResp.status} fetching contracts index`);
-    const idx = (await idxResp.json()) as { items?: Array<{ id: string; url: string }> };
-
-    let synced = 0;
-    for (const item of idx.items || []) {
-      if (!CONTRACT_ID_RE.test(item.id)) continue;
-      const ns = classifyNamespace(item.id);
-      // Domain security rule: federated domains may ONLY publish contracts under their own reverse-DNS domain!
-      if (ns.tier !== 'domain' || ns.owner !== domainRow.domain) continue;
-
-      const cPath = item.url.startsWith('/') ? item.url : `/${item.url}`;
-      const cResp = await fetch(new URL(cPath, origin).toString(), { signal: AbortSignal.timeout(8000) });
-      if (!cResp.ok) continue;
-      const raw = await cResp.text();
-      if (integrityFiles && integrityFiles[cPath] && (await sha256Hex(raw)) !== integrityFiles[cPath]) {
-        logError('federated contract SHA-256 mismatch skipped', { domain: domainRow.domain, contract: item.id });
-        continue;
-      }
-      const contract = JSON.parse(raw) as Record<string, unknown>;
-      const slug = contractSlug(item.id);
-      const rev = String(contract.version || '1.0.0');
-      const r2Key = `federated/${domainRow.domain}/${slug}/${rev}/contract.json`;
-      const searchText = [
-        item.id,
-        String(contract.name || ''),
-        String(contract.summary || ''),
-        domainRow.domain,
-        ...(Array.isArray(contract.tags) ? contract.tags : []),
-        ...(Array.isArray(contract.synonyms) ? contract.synonyms : []),
-        ...Object.keys((contract.operations || {}) as Record<string, unknown>),
-      ].join(' ');
-
-      await upsertCatalogItem(env, {
-        chunkId: `contract:${item.id}`,
-        kind: 'contract',
-        itemId: item.id,
-        namespace: 'domain',
-        owner: domainRow.domain,
-        revision: rev,
-        status: String(contract.status || 'stable'),
-        trust: 'verified',
-        cardinality: String(contract.cardinality || 'singleton'),
-        failMode: String(contract.failMode || 'fail-open'),
-        title: `${String(contract.name || item.id)} (${item.id})`,
-        summary: String(contract.summary || ''),
-        urlPath: `/v0.1/contracts/${slug}.json`,
-        r2Key,
-        rawContent: raw,
-        transports: Array.isArray(contract.supportedTransports) ? contract.supportedTransports.map(String) : [],
-        features: [
-          ...(((contract.features as { required?: string[] })?.required) || []),
-          ...(((contract.features as { optional?: string[] })?.optional) || []),
-        ],
-        tags: Array.isArray(contract.tags) ? contract.tags.map(String) : [],
-        synonyms: Array.isArray(contract.synonyms) ? contract.synonyms.map(String) : [],
-        searchText,
-        sourceDomain: domainRow.domain,
-      });
-      synced += 1;
-    }
-
-    const now = new Date().toISOString();
-    await env.DB.prepare(
-      `UPDATE federated_domains
-       SET registry_id = ?, catalog_version = ?, verified = 1, status = 'active',
-           contract_count = ?, last_etag = ?, last_synced_at = ?, last_error = NULL
-       WHERE domain = ?`,
-    )
-      .bind(wk.registryId || domainRow.domain, wk.catalogVersion || '0.1.0', synced, wkResp.headers.get('etag') || null, now, domainRow.domain)
-      .run();
-
-    await env.DB.prepare(
-      'INSERT INTO changelog_events (id, event_type, contract_id, version, trust, summary, actor, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-    )
-      .bind(crypto.randomUUID(), 'federation.synced', null, wk.catalogVersion || null, 'verified', `Synced ${synced} contract(s) from federated domain ${domainRow.domain}`, domainRow.domain, now)
-      .run();
-
-    return { ok: true, contracts: synced };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    await env.DB.prepare('UPDATE federated_domains SET last_error = ?, last_synced_at = ? WHERE domain = ?')
-      .bind(msg.slice(0, 300), new Date().toISOString(), domainRow.domain)
-      .run();
-    return { ok: false, contracts: 0, error: msg };
-  }
-}
-
 async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promise<Response> {
   const pathname = url.pathname;
+
+  // 0a. Publisher Auth, OIDC Registration, Domain Challenges & Token Management (/api/v0.1/auth/*)
+  if (pathname.startsWith('/api/v0.1/auth/')) {
+    const authResp = await handleAuthRoute(request, env, url);
+    if (authResp) return authResp;
+  }
+
+  // 0b. Federated Self-Hosted Domain Index (/api/v0.1/federate*)
+  if (pathname === '/api/v0.1/federate' || pathname.startsWith('/api/v0.1/federate/')) {
+    const fedResp = await handleFederationRoute(request, env, url, makeFederationDeps());
+    if (fedResp) return fedResp;
+  }
+
+  // 0c. Contract Deprecate/Yank/Archive & Provider Directory / TCK Attestations
+  if (
+    pathname === '/v0.1/providers/index.json' ||
+    pathname === '/api/v0.1/providers' ||
+    /^\/api\/v0\.1\/contracts\/[^/]+\/deprecate$/.test(pathname) ||
+    /^\/api\/v0\.1\/contracts\/[^/]+\/[^/]+\/yank$/.test(pathname) ||
+    (request.method === 'DELETE' && /^\/api\/v0\.1\/contracts\/[^/]+$/.test(pathname))
+  ) {
+    let authCtx: AuthContext | null = null;
+    if (request.headers.get('authorization')) {
+      const a = await authenticatePublisher(request, env);
+      if (a.ok) authCtx = a;
+    }
+    const lcResp = await handleLifecycleRoute(request, env, url, authCtx);
+    if (lcResp) return lcResp;
+  }
 
   // 1. /.well-known/harness-spi.json
   if (pathname === '/.well-known/harness-spi.json') {
@@ -795,7 +603,15 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
       "SELECT kind, COUNT(*) AS cnt FROM catalog_items WHERE status != 'archived' GROUP BY kind",
     ).all<{ kind: string; cnt: number }>();
     const fedCount = await env.DB.prepare("SELECT COUNT(*) AS cnt FROM federated_domains WHERE verified = 1 AND status = 'active'").first<{ cnt: number }>();
+    let providerCount = 0;
+    try {
+      const pCount = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM provider_attestations').first<{ cnt: number }>();
+      providerCount = pCount?.cnt ?? 0;
+    } catch {
+      // Pre-migration fallback
+    }
     const countMap = Object.fromEntries((counts.results || []).map((r) => [r.kind, r.cnt]));
+    const jwks = getSigningPublicJwks(env);
     return jsonResponse(request, {
       spiVersion: SPI_VERSION,
       registryId: env.REGISTRY_ID || 'open-harness-spi',
@@ -806,7 +622,9 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
       integrity: {
         algorithm: 'sha256',
         manifestUrl: '/v0.1/integrity.json',
+        ...(jwks ? { signatureUrl: '/v0.1/integrity.sig.json', signatureAlgorithm: 'EdDSA' } : {}),
       },
+      ...(jwks ? { jwks } : {}),
       endpoints: {
         llms: '/llms.txt',
         llmsFull: '/llms-full.txt',
@@ -820,6 +638,7 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
         chunks: '/v0.1/chunks/index.json',
         schemas: '/v0.1/schemas/index.json',
         contracts: '/v0.1/contracts/index.json',
+        providers: '/v0.1/providers/index.json',
         baseObjects: '/v0.1/base-objects/index.json',
         patterns: '/v0.1/patterns/index.json',
         tck: '/v0.1/tck/index.json',
@@ -827,8 +646,9 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
         templates: '/v0.1/templates/index.json',
         publish: '/api/v0.1/publish',
         federate: '/api/v0.1/federate',
+        auth: '/api/v0.1/auth',
       },
-      counts: { ...countMap, federatedDomains: fedCount?.cnt ?? 0 },
+      counts: { ...countMap, providers: providerCount, federatedDomains: fedCount?.cnt ?? 0 },
       capabilities: {
         cors: true,
         etag: true,
@@ -838,7 +658,14 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
         offlineSearchIndex: true,
         bundleHydration: true,
         communityPublishing: true,
+        oidcPublishing: true,
+        domainChallengeVerification: true,
         federatedDomainIndex: true,
+        hardenedFederation: true,
+        scopedCatalogs: true,
+        providerDirectory: true,
+        contractDeprecationAndYank: true,
+        ed25519Signing: Boolean(jwks),
         semverRanges: true,
         versionedTck: true,
         preReleaseChannels: true,
@@ -919,12 +746,18 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
     return handleHybridSearch(request, env, url);
   }
 
-  // 5. /v0.1/integrity.json (live SHA-256 map across D1 catalog_items)
+  // 5. /v0.1/integrity.json & /v0.1/integrity.sig.json (live SHA-256 map across catalog_items + immutable contract_revisions)
   if (pathname === '/v0.1/integrity.json') {
-    const rows = await env.DB.prepare('SELECT url_path, sha256 FROM catalog_items ORDER BY url_path ASC').all<{ url_path: string; sha256: string }>();
-    const files: Record<string, string> = {};
-    for (const r of rows.results || []) files[r.url_path] = r.sha256;
-    return jsonResponse(request, { spiVersion: SPI_VERSION, algorithm: 'sha256', count: Object.keys(files).length, files });
+    const manifestStr = await buildIntegrityManifestString(env);
+    return respondWithEtag(request, manifestStr, 'application/json; charset=utf-8');
+  }
+  if (pathname === '/v0.1/integrity.sig.json') {
+    const manifestStr = await buildIntegrityManifestString(env);
+    const sig = await signIntegrityPayloadEd25519(manifestStr, env);
+    if (!sig) {
+      return jsonResponse(request, { ok: false, error: 'Registry Ed25519 signing key is not configured' }, 404);
+    }
+    return jsonResponse(request, sig);
   }
 
   // 6. /v0.1/feed.json
@@ -991,8 +824,15 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
     const slug = contractSlug(contractId);
 
     let contract: Record<string, unknown> | null = null;
+    let revRecord: { r2_contract_key: string; r2_tck_key: string | null } | null = null;
     if (requestedVersion) {
-      const pinnedObj = await env.ARTIFACTS.get(`contracts/${slug}/${requestedVersion}/contract.json`);
+      revRecord = await env.DB.prepare(
+        'SELECT r2_contract_key, r2_tck_key FROM contract_revisions WHERE contract_id = ? AND version = ?',
+      )
+        .bind(contractId, requestedVersion)
+        .first<{ r2_contract_key: string; r2_tck_key: string | null }>();
+      const pinnedKey = revRecord?.r2_contract_key || `contracts/${slug}/${requestedVersion}/contract.json`;
+      const pinnedObj = await env.ARTIFACTS.get(pinnedKey);
       if (pinnedObj) contract = JSON.parse(await pinnedObj.text()) as Record<string, unknown>;
     }
     if (!contract) {
@@ -1012,9 +852,21 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
     };
 
     const resolvedRev = requestedVersion || String(contract.version || '1.0.0');
+    if (!revRecord) {
+      revRecord = await env.DB.prepare(
+        'SELECT r2_contract_key, r2_tck_key FROM contract_revisions WHERE contract_id = ? AND version = ?',
+      )
+        .bind(contractId, resolvedRev)
+        .first<{ r2_contract_key: string; r2_tck_key: string | null }>();
+    }
     const tck =
+      (revRecord?.r2_tck_key ? await loadR2Json(revRecord.r2_tck_key) : null) ||
       (await loadR2Json(`contracts/${slug}/${resolvedRev}/tck.json`)) ||
       (await loadR2Json(`v0.1/tck/${slug}.tck.json`));
+    const tckUrl =
+      revRecord?.r2_tck_key
+        ? `/v0.1/contracts/${slug}/${resolvedRev}/tck.json`
+        : `/v0.1/tck/${slug}.tck.json`;
     const template = (await loadR2Json(`v0.1/templates/${role}.json`)) || (await loadR2Json('v0.1/templates/provider.json'));
 
     const baseIds = new Set<string>();
@@ -1062,7 +914,7 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
             contract: tck.contract,
             checks: Array.isArray(tck.checks) ? tck.checks.length : 0,
             requiredFeatures: tck.requiredFeatures || [],
-            tckUrl: `/v0.1/tck/${contractSlug(contractId)}.tck.json`,
+            tckUrl,
           }
         : null,
     });
@@ -1175,13 +1027,23 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
   const immMatch = pathname.match(/^\/v0\.1\/contracts\/([^/]+)\/(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\/(contract|tck)\.json$/);
   if (immMatch) {
     const [, slug, version, fileKind] = immMatch;
-    const key = `contracts/${slug}/${version}/${fileKind}.json`;
+    const contractId = slug!.replace(/__/g, '/');
+    const revRow = await env.DB.prepare(
+      'SELECT r2_contract_key, r2_tck_key, status FROM contract_revisions WHERE contract_id = ? AND version = ?',
+    )
+      .bind(contractId, version)
+      .first<Pick<ContractRevisionRow, 'r2_contract_key' | 'r2_tck_key' | 'status'>>();
+    const key =
+      (fileKind === 'tck' ? revRow?.r2_tck_key : revRow?.r2_contract_key) ||
+      `contracts/${slug}/${version}/${fileKind}.json`;
     const obj = await env.ARTIFACTS.get(key);
     if (!obj) return jsonResponse(request, { ok: false, error: `Immutable revision not found: ${pathname}` }, 404);
-    return respondWithEtag(request, await obj.text(), 'application/json; charset=utf-8', 200, {
+    const immExtra: Record<string, string> = {
       'cache-control': 'public, max-age=31536000, immutable',
-      'x-contract-version': version,
-    });
+      'x-contract-version': version!,
+    };
+    if (revRow?.status === 'yanked') immExtra['x-contract-yanked'] = 'true';
+    return respondWithEtag(request, await obj.text(), 'application/json; charset=utf-8', 200, immExtra);
   }
 
   // 11. Floating /v0.1/* artifact retrieval from R2 (with ?fields=, ?lang=, and Accept: text/markdown)
@@ -1218,7 +1080,7 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
 
   // 12. POST /api/v0.1/admin/seed (CI & initial core catalog seeding into R2 + D1 + FTS5 + Vectorize v2)
   if (pathname === '/api/v0.1/admin/seed' && request.method === 'POST') {
-    const auth = await authenticateRequest(request, env);
+    const auth = await authenticatePublisher(request, env);
     if (!auth.ok || !auth.isAdmin) {
       return jsonResponse(request, { ok: false, error: auth.ok ? 'Admin token required' : auth.error }, 401);
     }
@@ -1272,12 +1134,31 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
     return jsonResponse(request, { ok: true, seededItems, vectorizedCount });
   }
 
-  // 13. POST /api/v0.1/publish (Hybrid Community / Org / Core Contract Publishing with SemVer Immutability & Breaking Check)
+  // 13. POST /api/v0.1/publish (Hybrid Community / Org / Core Contract Publishing with Lint, Deep Breaking Check, Rate Limit & Stable Latest Protection)
   if (pathname === '/api/v0.1/publish' && request.method === 'POST') {
-    const auth = await authenticateRequest(request, env);
+    const auth = await authenticatePublisher(request, env);
     if (!auth.ok) return jsonResponse(request, { ok: false, error: auth.error }, 401);
+    if (!auth.isAdmin && !auth.scopes.includes('*') && !auth.scopes.includes('publish')) {
+      return jsonResponse(request, { ok: false, error: 'Token lacks "publish" scope' }, 403);
+    }
 
-    const body = (await request.json()) as { contract?: Record<string, unknown>; tck?: Record<string, unknown> | null };
+    const rl = await checkRateLimit(env, `publish:${auth.handle}`, 30, 3600);
+    if (!rl.ok) {
+      return jsonResponse(request, { ok: false, error: 'Publish rate limit exceeded; retry later' }, 429);
+    }
+
+    const rawBodyText = await request.text();
+    if (new TextEncoder().encode(rawBodyText).length > MAX_CONTRACT_BYTES * 2) {
+      return jsonResponse(request, { ok: false, error: `Payload exceeds maximum size (${MAX_CONTRACT_BYTES} bytes limit)` }, 413);
+    }
+
+    let body: { contract?: Record<string, unknown>; tck?: Record<string, unknown> | null };
+    try {
+      body = JSON.parse(rawBodyText) as { contract?: Record<string, unknown>; tck?: Record<string, unknown> | null };
+    } catch {
+      return jsonResponse(request, { ok: false, error: 'Invalid JSON request body' }, 400);
+    }
+
     const contract = body.contract;
     const tck = body.tck || null;
     if (!contract || typeof contract.id !== 'string' || !CONTRACT_ID_RE.test(contract.id)) {
@@ -1289,6 +1170,15 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
       return jsonResponse(
         request,
         { ok: false, error: `Contract version "${sv.raw}" does not match compatibility-epoch channel "${contract.id}"` },
+        400,
+      );
+    }
+
+    const lint = lintContractServer(contract, tck);
+    if (!lint.ok) {
+      return jsonResponse(
+        request,
+        { ok: false, error: 'Contract lint failed', errors: lint.errors, warnings: lint.warnings },
         400,
       );
     }
@@ -1316,7 +1206,7 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
       );
     }
 
-    // Automated SemVer breaking-change check against previous latest revision on this @major
+    // Automated deep SemVer breaking-change check against previous latest revision on this @major
     const prevRow = await env.DB.prepare("SELECT r2_key, revision FROM catalog_items WHERE kind = 'contract' AND item_id = ?")
       .bind(contract.id)
       .first<{ r2_key: string; revision: string }>();
@@ -1324,7 +1214,7 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
       const prevObj = await env.ARTIFACTS.get(prevRow.r2_key);
       if (prevObj) {
         const prevContract = JSON.parse(await prevObj.text()) as Record<string, unknown>;
-        const breaking = checkBreakingChanges(prevContract, contract);
+        const breaking = checkBreakingChangesDeep(prevContract, contract);
         if (breaking.length > 0) {
           const nextChannel = ns.preReleaseChannel ? `@0.${(ns.minor ?? 0) + 1}` : `@${ns.major + 1}`;
           return jsonResponse(
@@ -1349,76 +1239,93 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
 
     let immTckKey: string | null = null;
     let tckSha: string | null = null;
+    let tckRaw: string | null = null;
     if (tck) {
-      const tckRaw = `${JSON.stringify(tck, null, 2)}\n`;
+      tckRaw = `${JSON.stringify(tck, null, 2)}\n`;
       immTckKey = `contracts/${slug}/${version}/tck.json`;
       tckSha = await sha256Hex(tckRaw);
       await env.ARTIFACTS.put(immTckKey, tckRaw, { httpMetadata: { contentType: 'application/json; charset=utf-8' } });
-      await upsertCatalogItem(env, {
-        chunkId: `tck:${contract.id}`,
-        kind: 'tck',
-        itemId: contract.id,
-        namespace: ns.tier,
-        owner: ns.owner,
-        revision: version,
-        status: String(contract.status || 'stable'),
-        trust: auth.trust,
-        title: `TCK Conformance Suite for ${contract.id}`,
-        summary: String(tck.summary || `TCK suite for ${contract.id}`),
-        urlPath: `/v0.1/tck/${slug}.tck.json`,
-        r2Key: `v0.1/tck/${slug}.tck.json`,
-        rawContent: tckRaw,
-        tags: ['tck', 'conformance', contract.id],
-        searchText: `tck conformance verify ${contract.id} ${String(tck.summary || '')}`,
-      });
     }
 
-    const searchText = [
-      contract.id,
-      String(contract.name || ''),
-      String(contract.summary || ''),
-      String(contract.cardinality || ''),
-      ...(Array.isArray(contract.tags) ? contract.tags : []),
-      ...(Array.isArray(contract.synonyms) ? contract.synonyms : []),
-      ...Object.keys((contract.operations || {}) as Record<string, unknown>),
-    ].join(' ');
-
-    const indexed = await upsertCatalogItem(env, {
-      chunkId: `contract:${contract.id}`,
-      kind: 'contract',
-      itemId: contract.id,
-      namespace: ns.tier,
-      owner: ns.owner,
-      revision: version,
-      status: String(contract.status || 'stable'),
-      trust: auth.trust,
-      cardinality: String(contract.cardinality || 'singleton'),
-      failMode: String(contract.failMode || 'fail-open'),
-      title: `${String(contract.name || contract.id)} (${contract.id})`,
-      summary: String(contract.summary || ''),
-      urlPath: `/v0.1/contracts/${slug}.json`,
-      r2Key: `v0.1/contracts/${slug}.json`,
-      rawContent: contractRaw,
-      transports: Array.isArray(contract.supportedTransports) ? contract.supportedTransports.map(String) : [],
-      features: [
-        ...(((contract.features as { required?: string[] })?.required) || []),
-        ...(((contract.features as { optional?: string[] })?.optional) || []),
-      ],
-      tags: Array.isArray(contract.tags) ? contract.tags.map(String) : [],
-      synonyms: Array.isArray(contract.synonyms) ? contract.synonyms.map(String) : [],
-      searchText,
-    });
-
     const now = new Date().toISOString();
+    const revStatus = String(contract.status || 'stable');
     await env.DB.batch([
       env.DB.prepare(
         `INSERT INTO contract_revisions (contract_id, version, r2_contract_key, r2_tck_key, contract_sha256, tck_sha256, publisher, trust, status, published_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(contract.id, version, immContractKey, immTckKey, contractSha, tckSha, auth.handle, auth.trust, String(contract.status || 'stable'), now),
+      ).bind(contract.id, version, immContractKey, immTckKey, contractSha, tckSha, auth.handle, auth.trust, revStatus, now),
       env.DB.prepare(
         'INSERT INTO changelog_events (id, event_type, contract_id, version, trust, summary, actor, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       ).bind(crypto.randomUUID(), prevRow ? 'contract.updated' : 'contract.published', contract.id, version, auth.trust, `${prevRow ? 'Updated' : 'Published'} ${contract.id} v${version}`, auth.handle, now),
     ]);
+
+    // Only promote floating latest alias when the newly published SemVer is the highest non-yanked stable (or best available) revision!
+    const allRevRows = await env.DB.prepare('SELECT version, status FROM contract_revisions WHERE contract_id = ?')
+      .bind(contract.id)
+      .all<{ version: string; status: string }>();
+    const bestFloating = selectLatestFloatingVersion(allRevRows.results || []) || version;
+    let vectorized = false;
+    let promotedFloating = false;
+
+    if (bestFloating === version) {
+      promotedFloating = true;
+      if (tck && tckRaw) {
+        await upsertCatalogItem(env, {
+          chunkId: `tck:${contract.id}`,
+          kind: 'tck',
+          itemId: contract.id,
+          namespace: ns.tier,
+          owner: ns.owner,
+          revision: version,
+          status: revStatus,
+          trust: auth.trust,
+          title: `TCK Conformance Suite for ${contract.id}`,
+          summary: String(tck.summary || `TCK suite for ${contract.id}`),
+          urlPath: `/v0.1/tck/${slug}.tck.json`,
+          r2Key: `v0.1/tck/${slug}.tck.json`,
+          rawContent: tckRaw,
+          tags: ['tck', 'conformance', contract.id],
+          searchText: `tck conformance verify ${contract.id} ${String(tck.summary || '')}`,
+        });
+      }
+
+      const searchText = [
+        contract.id,
+        String(contract.name || ''),
+        String(contract.summary || ''),
+        String(contract.cardinality || ''),
+        ...(Array.isArray(contract.tags) ? contract.tags : []),
+        ...(Array.isArray(contract.synonyms) ? contract.synonyms : []),
+        ...Object.keys((contract.operations || {}) as Record<string, unknown>),
+      ].join(' ');
+
+      const indexed = await upsertCatalogItem(env, {
+        chunkId: `contract:${contract.id}`,
+        kind: 'contract',
+        itemId: contract.id,
+        namespace: ns.tier,
+        owner: ns.owner,
+        revision: version,
+        status: revStatus,
+        trust: auth.trust,
+        cardinality: String(contract.cardinality || 'singleton'),
+        failMode: String(contract.failMode || 'fail-open'),
+        title: `${String(contract.name || contract.id)} (${contract.id})`,
+        summary: String(contract.summary || ''),
+        urlPath: `/v0.1/contracts/${slug}.json`,
+        r2Key: `v0.1/contracts/${slug}.json`,
+        rawContent: contractRaw,
+        transports: Array.isArray(contract.supportedTransports) ? contract.supportedTransports.map(String) : [],
+        features: [
+          ...(((contract.features as { required?: string[] })?.required) || []),
+          ...(((contract.features as { optional?: string[] })?.optional) || []),
+        ],
+        tags: Array.isArray(contract.tags) ? contract.tags.map(String) : [],
+        synonyms: Array.isArray(contract.synonyms) ? contract.synonyms.map(String) : [],
+        searchText,
+      });
+      vectorized = indexed.vectorized;
+    }
 
     return jsonResponse(
       request,
@@ -1428,52 +1335,14 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
         version,
         trust: auth.trust,
         sha256: contractSha,
-        vectorized: indexed.vectorized,
+        vectorized,
+        promotedFloating,
+        floatingVersion: bestFloating,
         immutableUrl: `/v0.1/contracts/${slug}/${version}/contract.json`,
         floatingUrl: `/v0.1/contracts/${slug}.json`,
       },
       201,
     );
-  }
-
-  // 14. GET/POST /api/v0.1/federate (Federated Self-Hosted Domain Index)
-  if (pathname === '/api/v0.1/federate') {
-    if (request.method === 'GET') {
-      const rows = await env.DB.prepare('SELECT * FROM federated_domains ORDER BY domain ASC').all<FederatedDomainRow>();
-      return jsonResponse(request, { ok: true, domains: rows.results || [] });
-    }
-    if (request.method === 'POST') {
-      const body = (await request.json()) as { wellKnownUrl?: string };
-      if (!body.wellKnownUrl) return jsonResponse(request, { ok: false, error: 'Missing wellKnownUrl' }, 400);
-      let parsed: URL;
-      try {
-        parsed = new URL(body.wellKnownUrl);
-      } catch {
-        return jsonResponse(request, { ok: false, error: 'Invalid URL' }, 400);
-      }
-      if (parsed.protocol !== 'https:') {
-        return jsonResponse(request, { ok: false, error: 'Federated catalogs MUST use https://' }, 400);
-      }
-      if (parsed.pathname !== '/.well-known/harness-spi.json') {
-        return jsonResponse(request, { ok: false, error: 'URL path MUST be /.well-known/harness-spi.json' }, 400);
-      }
-      const domain = parsed.hostname.toLowerCase();
-      if (domain === 'localhost' || /^127\.|^10\.|^192\.168\.|^169\.254\./.test(domain)) {
-        return jsonResponse(request, { ok: false, error: 'Private/loopback hosts cannot be federated publicly' }, 400);
-      }
-      const now = new Date().toISOString();
-      await env.DB.prepare(
-        `INSERT INTO federated_domains (domain, well_known_url, verified, status, created_at)
-         VALUES (?, ?, 0, 'active', ?)
-         ON CONFLICT(domain) DO UPDATE SET well_known_url = excluded.well_known_url, status = 'active'`,
-      )
-        .bind(domain, parsed.toString(), now)
-        .run();
-
-      const row = await env.DB.prepare('SELECT * FROM federated_domains WHERE domain = ?').bind(domain).first<FederatedDomainRow>();
-      const synced = row ? await syncSingleFederatedDomain(env, row) : { ok: false, contracts: 0, error: 'Record missing' };
-      return jsonResponse(request, { domain, wellKnownUrl: parsed.toString(), ...synced }, synced.ok ? 200 : 502);
-    }
   }
 
   return jsonResponse(request, { ok: false, error: `Unknown SPI endpoint: ${pathname}` }, 404);
@@ -1504,17 +1373,19 @@ export default {
       }
     }
 
-    // All human docs routes serve straight from OKF Static Assets SPA
+    // All human docs & Live Registry UI routes serve from Static Assets SPA
     return env.ASSETS.fetch(request);
   },
 
   async scheduled(_controller: ScheduledController, env: WorkerEnv, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(
       (async () => {
-        const rows = await env.DB.prepare("SELECT * FROM federated_domains WHERE status = 'active'").all<FederatedDomainRow>();
+        const rows = await env.DB.prepare("SELECT * FROM federated_domains WHERE status = 'active'")
+          .all<FederationDomainRecord>();
+        const deps = makeFederationDeps();
         let okCount = 0;
         for (const row of rows.results || []) {
-          const res = await syncSingleFederatedDomain(env, row);
+          const res = await syncFederatedDomain(env, row, deps);
           if (res.ok) okCount += 1;
         }
         logInfo('scheduled federation sync completed', { total: (rows.results || []).length, okCount });

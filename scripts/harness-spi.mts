@@ -65,7 +65,7 @@ function usage(): string {
 
 Usage:
   harness-spi catalog discover [--json]
-  harness-spi search <query> [--kind ...] [--cardinality ...] [--lang ...] [--transport ...] [--feature ...] [--tag ...] [--max-tokens N] [--limit N] [--json]
+  harness-spi search <query> [--kind ...] [--cardinality ...] [--lang ...] [--transport ...] [--feature ...] [--tag ...] [--trust ...] [--status ...] [--namespace ...] [--source-domain ...] [--offset N] [--max-tokens N] [--limit N] [--json]
   harness-spi schemas list [--json]
   harness-spi schemas get <id> [--json]
   harness-spi patterns list [--json]
@@ -83,6 +83,19 @@ Usage:
   harness-spi contract diff <old-path-or-uri> <new-path-or-uri> [--json]
   harness-spi contract install-local <dir|contract.json> [--scope user|workspace] [--workspace <dir>] [--json]
   harness-spi contract publish <dir> [--registry <url>] [--token-env HARNESS_SPI_TOKEN] [--json]
+  harness-spi contract deprecate <contract-id> --reason <text> [--replacement <id>] [--registry <url>] [--token-env HARNESS_SPI_TOKEN] [--json]
+  harness-spi contract yank <contract-id> <version> [--reason <text>] [--registry <url>] [--token-env HARNESS_SPI_TOKEN] [--json]
+  harness-spi contract delete <contract-id> [--registry <url>] [--token-env HARNESS_SPI_TOKEN] [--json]
+  harness-spi registry init --domain <domain.tld> [--dir <dir>] [--registry-id <id>] [--name <name>] [--base-url <url>] [--json]
+  harness-spi registry build [dir] [--out <dir>] [--domain <domain.tld>] [--sign] [--sign-key <file>] [--kid <id>] [--json]
+  harness-spi registry validate [dir] [--json]
+  harness-spi registry export-worker [--out <dir>] [--domain <domain.tld>] [--registry-id <id>] [--name <name>] [--base-url <url>] [--json]
+  harness-spi auth register <@handle> [--github-token-env GITHUB_TOKEN] [--oidc-jwt <jwt>] [--registry <url>] [--no-save] [--json]
+  harness-spi auth domain-challenge <domain.tld> [--method well-known|dns-txt] [--registry <url>] [--token-env HARNESS_SPI_TOKEN] [--json]
+  harness-spi auth domain-verify <domain.tld> [--challenge-id <id>] [--method well-known|dns-txt] [--registry <url>] [--token-env HARNESS_SPI_TOKEN] [--json]
+  harness-spi auth token-create [--label <name>] [--scopes publish,deprecate] [--expires-in-days N] [--registry <url>] [--json]
+  harness-spi auth token-list [--registry <url>] [--json]
+  harness-spi auth token-revoke <token-id> [--registry <url>] [--json]
   harness-spi validate contract <target> [--version <semver>] [--json]
   harness-spi validate descriptor [file] [--json-input '<json>'] [--no-contract-check] [--json]
   harness-spi validate capabilities [file-or-dir] [--no-contract-check] [--json]
@@ -91,12 +104,18 @@ Usage:
   harness-spi validate plugin [dir] [--run-tck] [--json]
   harness-spi semver check <version> [range] [--channel <contract-id>] [--compare-to <semver>] [--ref <ref>] [--include-prerelease] [--json]
   harness-spi federate register <https://domain/.well-known/harness-spi.json> [--registry <url>] [--json]
+  harness-spi federate sync <domain.tld> [--registry <url>] [--json]
+  harness-spi federate unregister <domain.tld> [--registry <url>] [--json]
   harness-spi feed [--registry <url>] [--json]
+  harness-spi lock generate [--contracts a,b] [--workspace <dir>] [--json]
+  harness-spi lock verify [--workspace <dir>] [--json]
   harness-spi construct plan --contract <id|uri> [--version <semver>] [--role provider|consumer|extension-contributor|pipeline-guard] [--plugin-name ...] [--provider-id ...] [--lang esm|ts|python|go|bash] [--transport static|state|exec|ipc|hybrid] [--features a,b] [--json]
   harness-spi codegen <contract-id|uri> [--lang ts|py|go|bridge] [--out <dir>] [--version <semver>] [--range <range>] [--package-name <name>] [--provider-id <id>] [--plugin-name <name>] [--transport exec|static|state|ipc|hybrid] [--no-spi] [--json]
   harness-spi codegen add-target <lang> [--out <dir>] [--json]
   harness-spi codegen verify-target <lang> [--out <dir>] [--json]
   harness-spi providers list [--contract <id>] [--workspace <dir>] [--json]
+  harness-spi providers directory [--contract <id>] [--trust ...] [--provider-id <id>] [--tck-passed] [--registry <url>] [--json]
+  harness-spi providers attest --provider-id <id> --contract-id <id> --contract-version <semver> [--tck-passed] [--plugin-name ...] [--plugin-version ...] [--registry <url>] [--json]
   harness-spi providers register --file <descriptor.json> [--json]
   harness-spi providers unregister <contract-id> <provider-id> [--json]
   harness-spi explain [contract-id] [--range <semver-range>] [--include-prerelease] [--cardinality singleton|collection|pipeline] [--workspace <dir>] [--json]
@@ -106,12 +125,12 @@ Usage:
   harness-spi verify <contract-id|uri> [provider-id] [--contract-version <semver>] [--descriptor <file>] [--workspace <dir>] [--json]
   harness-spi events test <contract-id> [--type <event-type>] [--subject <path>] [--data '<json>'] [--json]
   harness-spi config get [--json]
-  harness-spi config catalog-add --id <id> --source <url-or-file> [--priority N] [--domains a,b] [--auth-token-env ENV] [--json]
+  harness-spi config catalog-add --id <id> --source <url-or-file> [--priority N] [--domains a,b] [--scopes @org/*] [--auth-token-env ENV] [--json]
   harness-spi config catalog-remove <id> [--json]
   harness-spi config mode <http-with-cache|http-only|local-only> [--json]
   harness-spi config cache-clear [--json]
   harness-spi doctor [--prune] [--json]
-  harness-spi serve [--port 4173] [--host 127.0.0.1] [--catalog-dir <dir>]
+  harness-spi serve [--port 4173] [--host 127.0.0.1] [--catalog-dir <dir>] [--writable] [--data-dir <dir>] [--admin-token-env HARNESS_SPI_ADMIN_TOKEN]
   harness-spi mcp
 `;
 }
@@ -135,13 +154,20 @@ async function main(): Promise<void> {
     const port = portRaw ? Number(portRaw) : 4173;
     const host = flagStr(flags, 'host') ?? '127.0.0.1';
     const catalogDirFlag = flagStr(flags, 'catalog-dir');
+    const writable = Boolean(flags.writable);
+    const dataDirFlag = flagStr(flags, 'data-dir');
+    const adminTokenEnv = flagStr(flags, 'admin-token-env') || 'HARNESS_SPI_ADMIN_TOKEN';
+    const adminToken = process.env[adminTokenEnv]?.trim() || undefined;
     const srv = await startCatalogServer({
       host,
       port,
+      writable,
       ...(catalogDirFlag ? { catalogDir: path.resolve(catalogDirFlag) } : {}),
+      ...(dataDirFlag ? { dataDir: path.resolve(dataDirFlag) } : {}),
+      ...(adminToken ? { adminToken } : {}),
     });
     process.stdout.write(
-      `${JSON.stringify({ ok: true, listening: srv.baseUrl, wellKnown: srv.wellKnownUrl }, null, 2)}\n`,
+      `${JSON.stringify({ ok: true, listening: srv.baseUrl, wellKnown: srv.wellKnownUrl, writable: srv.writable }, null, 2)}\n`,
     );
     return;
   }
@@ -158,8 +184,13 @@ async function main(): Promise<void> {
       lang: flagStr(flags, 'lang'),
       feature: flagStr(flags, 'feature'),
       tag: flagStr(flags, 'tag'),
+      trust: flagStr(flags, 'trust'),
+      status: flagStr(flags, 'status'),
+      namespace: flagStr(flags, 'namespace'),
+      sourceDomain: flagStr(flags, 'source-domain'),
       maxTokens: flagStr(flags, 'max-tokens'),
       limit: flagStr(flags, 'limit'),
+      offset: flagStr(flags, 'offset'),
     });
   } else if (cmd === 'schemas' && (sub === 'list' || !sub)) {
     res = await runCliAction('schemas.list', {});
@@ -230,6 +261,104 @@ async function main(): Promise<void> {
       registry: flagStr(flags, 'registry'),
       tokenEnv: flagStr(flags, 'token-env'),
     });
+  } else if (cmd === 'contract' && sub === 'deprecate') {
+    res = await runCliAction('contract.deprecate', {
+      contract: arg1 || flagStr(flags, 'contract'),
+      reason: flagStr(flags, 'reason'),
+      replacementId: flagStr(flags, 'replacement') || null,
+      registry: flagStr(flags, 'registry'),
+      tokenEnv: flagStr(flags, 'token-env'),
+    });
+  } else if (cmd === 'contract' && sub === 'yank') {
+    res = await runCliAction('contract.yank', {
+      contract: arg1 || flagStr(flags, 'contract'),
+      version: arg2 || flagStr(flags, 'version'),
+      reason: flagStr(flags, 'reason'),
+      registry: flagStr(flags, 'registry'),
+      tokenEnv: flagStr(flags, 'token-env'),
+    });
+  } else if (cmd === 'contract' && sub === 'delete') {
+    res = await runCliAction('contract.delete', {
+      contract: arg1 || flagStr(flags, 'contract'),
+      registry: flagStr(flags, 'registry'),
+      tokenEnv: flagStr(flags, 'token-env'),
+    });
+  } else if (cmd === 'registry' && sub === 'init') {
+    res = await runCliAction('registry.init', {
+      dir: arg1 || flagStr(flags, 'dir') || process.cwd(),
+      domain: flagStr(flags, 'domain'),
+      registryId: flagStr(flags, 'registry-id'),
+      name: flagStr(flags, 'name'),
+      baseUrl: flagStr(flags, 'base-url'),
+    });
+  } else if (cmd === 'registry' && sub === 'build') {
+    res = await runCliAction('registry.build', {
+      dir: arg1 || flagStr(flags, 'dir') || process.cwd(),
+      outDir: flagStr(flags, 'out', 'out-dir'),
+      domain: flagStr(flags, 'domain'),
+      registryId: flagStr(flags, 'registry-id'),
+      name: flagStr(flags, 'name'),
+      baseUrl: flagStr(flags, 'base-url'),
+      sign: Boolean(flags.sign),
+      signKeyPath: flagStr(flags, 'sign-key') || null,
+      kid: flagStr(flags, 'kid') || null,
+    });
+  } else if (cmd === 'registry' && sub === 'validate') {
+    res = await runCliAction('registry.validate', {
+      dir: arg1 || flagStr(flags, 'dir') || process.cwd(),
+    });
+  } else if (cmd === 'registry' && sub === 'export-worker') {
+    res = await runCliAction('registry.exportWorker', {
+      outDir: arg1 || flagStr(flags, 'out', 'out-dir'),
+      domain: flagStr(flags, 'domain'),
+      registryId: flagStr(flags, 'registry-id'),
+      name: flagStr(flags, 'name'),
+      baseUrl: flagStr(flags, 'base-url'),
+    });
+  } else if (cmd === 'auth' && sub === 'register') {
+    res = await runCliAction('auth.register', {
+      handle: arg1 || flagStr(flags, 'handle'),
+      githubTokenEnv: flagStr(flags, 'github-token-env') || 'GITHUB_TOKEN',
+      oidcJwt: flagStr(flags, 'oidc-jwt') || null,
+      label: flagStr(flags, 'label'),
+      noSave: Boolean(flags['no-save']),
+      registry: flagStr(flags, 'registry'),
+      tokenEnv: flagStr(flags, 'token-env'),
+    });
+  } else if (cmd === 'auth' && sub === 'domain-challenge') {
+    res = await runCliAction('auth.domainChallenge', {
+      domain: arg1 || flagStr(flags, 'domain'),
+      method: flagStr(flags, 'method') || 'well-known',
+      registry: flagStr(flags, 'registry'),
+      tokenEnv: flagStr(flags, 'token-env'),
+    });
+  } else if (cmd === 'auth' && sub === 'domain-verify') {
+    res = await runCliAction('auth.domainVerify', {
+      domain: arg1 || flagStr(flags, 'domain'),
+      challengeId: flagStr(flags, 'challenge-id'),
+      method: flagStr(flags, 'method'),
+      registry: flagStr(flags, 'registry'),
+      tokenEnv: flagStr(flags, 'token-env'),
+    });
+  } else if (cmd === 'auth' && sub === 'token-create') {
+    res = await runCliAction('auth.tokenCreate', {
+      label: flagStr(flags, 'label'),
+      scopes: flagCsv(flags, 'scopes') ?? undefined,
+      expiresInDays: flagStr(flags, 'expires-in-days') ? Number(flagStr(flags, 'expires-in-days')) : undefined,
+      registry: flagStr(flags, 'registry'),
+      tokenEnv: flagStr(flags, 'token-env'),
+    });
+  } else if (cmd === 'auth' && sub === 'token-list') {
+    res = await runCliAction('auth.tokenList', {
+      registry: flagStr(flags, 'registry'),
+      tokenEnv: flagStr(flags, 'token-env'),
+    });
+  } else if (cmd === 'auth' && sub === 'token-revoke') {
+    res = await runCliAction('auth.tokenRevoke', {
+      tokenId: arg1 || flagStr(flags, 'id', 'token-id'),
+      registry: flagStr(flags, 'registry'),
+      tokenEnv: flagStr(flags, 'token-env'),
+    });
   } else if (cmd === 'validate' && sub === 'descriptor') {
     const jsonInput = flagStr(flags, 'json-input');
     res = await runCliAction('validate.descriptor', {
@@ -277,6 +406,29 @@ async function main(): Promise<void> {
       registry: flagStr(flags, 'registry'),
       tokenEnv: flagStr(flags, 'token-env'),
     });
+  } else if (cmd === 'federate' && sub === 'sync') {
+    res = await runCliAction('federate.sync', {
+      domain: arg1 || flagStr(flags, 'domain'),
+      registry: flagStr(flags, 'registry'),
+      tokenEnv: flagStr(flags, 'token-env'),
+    });
+  } else if (cmd === 'federate' && sub === 'unregister') {
+    res = await runCliAction('federate.unregister', {
+      domain: arg1 || flagStr(flags, 'domain'),
+      registry: flagStr(flags, 'registry'),
+      tokenEnv: flagStr(flags, 'token-env'),
+    });
+  } else if (cmd === 'lock' && sub === 'generate') {
+    res = await runCliAction('lock.generate', {
+      contracts: flagCsv(flags, 'contracts') ?? undefined,
+      workspace: flagStr(flags, 'workspace'),
+      lockfileName: flagStr(flags, 'file'),
+    });
+  } else if (cmd === 'lock' && sub === 'verify') {
+    res = await runCliAction('lock.verify', {
+      workspace: flagStr(flags, 'workspace'),
+      lockfileName: flagStr(flags, 'file'),
+    });
   } else if (cmd === 'feed') {
     res = await runCliAction('feed', { registry: flagStr(flags, 'registry') });
   } else if (cmd === 'construct' && sub === 'plan') {
@@ -294,6 +446,33 @@ async function main(): Promise<void> {
     res = await runCliAction('providers.list', {
       contract: flagStr(flags, 'contract') || arg1,
       workspace: flagStr(flags, 'workspace'),
+    });
+  } else if (cmd === 'providers' && sub === 'directory') {
+    res = await runCliAction('providers.directory', {
+      contract: flagStr(flags, 'contract') || arg1 || null,
+      trust: flagStr(flags, 'trust') || null,
+      providerId: flagStr(flags, 'provider-id') || null,
+      tckPassed: flags['tck-passed'] ? true : null,
+      registry: flagStr(flags, 'registry') || null,
+    });
+  } else if (cmd === 'providers' && sub === 'attest') {
+    const checksPassedStr = flagStr(flags, 'checks-passed');
+    const checksTotalStr = flagStr(flags, 'checks-total');
+    res = await runCliAction('providers.attest', {
+      providerId: flagStr(flags, 'provider-id') || arg1,
+      contractId: flagStr(flags, 'contract-id', 'contract') || arg2,
+      contractVersion: flagStr(flags, 'contract-version', 'version'),
+      pluginName: flagStr(flags, 'plugin-name'),
+      pluginVersion: flagStr(flags, 'plugin-version'),
+      repositoryUrl: flagStr(flags, 'repo', 'repository-url') || null,
+      marketplace: flagStr(flags, 'marketplace') || null,
+      tckPassed: flags['tck-passed'] === false ? false : Boolean(flags['tck-passed'] ?? true),
+      tckChecksPassed: checksPassedStr ? Number(checksPassedStr) : undefined,
+      tckChecksTotal: checksTotalStr ? Number(checksTotalStr) : undefined,
+      tckSha256: flagStr(flags, 'tck-sha256') || null,
+      summary: flagStr(flags, 'summary'),
+      registry: flagStr(flags, 'registry') || null,
+      tokenEnv: flagStr(flags, 'token-env'),
     });
   } else if (cmd === 'providers' && sub === 'register') {
     const jsonInput = flagStr(flags, 'json-input');
@@ -384,6 +563,7 @@ async function main(): Promise<void> {
       source: flagStr(flags, 'source') || arg2,
       priority: priorityRaw ? Number(priorityRaw) : 200,
       domains: flagCsv(flags, 'domains') ?? [],
+      scopes: flagCsv(flags, 'scopes') ?? [],
       authTokenEnv: flagStr(flags, 'auth-token-env') || null,
       verifyIntegrity: !flags['no-verify-integrity'],
     });

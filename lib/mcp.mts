@@ -269,6 +269,11 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
           lang: { type: 'string', enum: ['esm', 'ts', 'python', 'go', 'bash', 'json'] },
           feature: { type: 'string' },
           tag: { type: 'string' },
+          trust: { type: 'string', enum: ['official', 'verified', 'community', 'local'] },
+          status: { type: 'string', enum: ['stable', 'experimental', 'deprecated'] },
+          namespace: { type: 'string', enum: ['core', 'org', 'domain', 'local'] },
+          source_domain: { type: 'string' },
+          offset: { type: 'integer' },
           max_tokens: { type: 'integer' },
           limit: { type: 'integer' },
         },
@@ -282,6 +287,11 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         pushFlag(argv, 'lang', a.lang);
         pushFlag(argv, 'feature', a.feature);
         pushFlag(argv, 'tag', a.tag);
+        pushFlag(argv, 'trust', a.trust);
+        pushFlag(argv, 'status', a.status);
+        pushFlag(argv, 'namespace', a.namespace);
+        pushFlag(argv, 'source-domain', a.source_domain);
+        pushFlag(argv, 'offset', a.offset);
         pushFlag(argv, 'max-tokens', a.max_tokens);
         pushFlag(argv, 'limit', a.limit);
         return { view: 'explorer', search: await run(argv) };
@@ -892,6 +902,7 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
           source: { type: 'string', description: 'HTTPS /.well-known/harness-spi.json URL or file:// mirror URI.' },
           priority: { type: 'integer' },
           domains: { type: 'array', items: { type: 'string' } },
+          scopes: { type: 'array', items: { type: 'string' }, description: 'Optional contract scope prefixes (e.g. ["@acme/*"]).' },
           auth_token_env: { type: 'string' },
         },
       },
@@ -900,6 +911,8 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         pushFlag(argv, 'priority', a.priority);
         const domains = strArrayArg(a, 'domains');
         if (domains && domains.length > 0) pushFlag(argv, 'domains', domains.join(','));
+        const scopes = strArrayArg(a, 'scopes');
+        if (scopes && scopes.length > 0) pushFlag(argv, 'scopes', scopes.join(','));
         pushFlag(argv, 'auth-token-env', a.auth_token_env);
         return run(argv);
       },
@@ -1042,6 +1055,400 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
       handler: async (a) => {
         const argv = ['feed'];
         pushFlag(argv, 'registry', a.registry);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_registry_init',
+      title: 'Initialize Self-Hosted Registry',
+      description: 'Scaffold a self-hosted Harness SPI registry directory (registry.json, sample domain contract/TCK, providers, README).',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['domain'],
+        properties: {
+          domain: { type: 'string' },
+          dir: { type: 'string' },
+          registry_id: { type: 'string' },
+          name: { type: 'string' },
+          base_url: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['registry', 'init', '--domain', strArg(a, 'domain')];
+        pushFlag(argv, 'dir', a.dir);
+        pushFlag(argv, 'registry-id', a.registry_id);
+        pushFlag(argv, 'name', a.name);
+        pushFlag(argv, 'base-url', a.base_url);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_registry_build',
+      title: 'Build Static Self-Hosted Registry',
+      description: 'Compile contracts/** and providers/** into a spec-compliant static registry with versions.json, BM25 search-index.json, integrity.json, and optional Ed25519 signature.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          dir: { type: 'string' },
+          out: { type: 'string' },
+          domain: { type: 'string' },
+          sign: { type: 'boolean' },
+          sign_key: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['registry', 'build'];
+        if (optStrArg(a, 'dir')) argv.push(strArg(a, 'dir'));
+        pushFlag(argv, 'out', a.out);
+        pushFlag(argv, 'domain', a.domain);
+        if (a.sign) argv.push('--sign');
+        pushFlag(argv, 'sign-key', a.sign_key);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_registry_validate',
+      title: 'Validate Static Registry Output',
+      description: 'Verify /.well-known/harness-spi.json, contract/TCK/versions artifacts, SHA-256 integrity.json, and Ed25519 signature if present.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['dir'],
+        properties: { dir: { type: 'string' } },
+      },
+      handler: async (a) => run(['registry', 'validate', strArg(a, 'dir')]),
+    },
+    {
+      name: 'spi_registry_export_worker',
+      title: 'Export Cloudflare Worker Registry Template',
+      description: 'Scaffold a standalone Cloudflare Worker + D1 + R2 self-hosted Harness SPI registry template ready for wrangler deploy.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['out'],
+        properties: {
+          out: { type: 'string' },
+          domain: { type: 'string' },
+          registry_id: { type: 'string' },
+          name: { type: 'string' },
+          base_url: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['registry', 'export-worker', '--out', strArg(a, 'out')];
+        pushFlag(argv, 'domain', a.domain);
+        pushFlag(argv, 'registry-id', a.registry_id);
+        pushFlag(argv, 'name', a.name);
+        pushFlag(argv, 'base-url', a.base_url);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_contract_deprecate',
+      title: 'Deprecate Published Contract',
+      description: 'Mark a published contract deprecated on the registry with a reason and optional replacement contract ID.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['contract', 'reason'],
+        properties: {
+          contract: { type: 'string' },
+          reason: { type: 'string' },
+          replacement: { type: 'string' },
+          registry: { type: 'string' },
+          token_env: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['contract', 'deprecate', strArg(a, 'contract'), '--reason', strArg(a, 'reason')];
+        pushFlag(argv, 'replacement', a.replacement);
+        pushFlag(argv, 'registry', a.registry);
+        pushFlag(argv, 'token-env', a.token_env);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_contract_yank',
+      title: 'Yank Contract SemVer Revision',
+      description: 'Yank an immutable contract SemVer revision on the registry and recompute the floating latest alias.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['contract', 'version'],
+        properties: {
+          contract: { type: 'string' },
+          version: { type: 'string' },
+          reason: { type: 'string' },
+          registry: { type: 'string' },
+          token_env: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['contract', 'yank', strArg(a, 'contract'), strArg(a, 'version')];
+        pushFlag(argv, 'reason', a.reason);
+        pushFlag(argv, 'registry', a.registry);
+        pushFlag(argv, 'token-env', a.token_env);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_federate_unregister',
+      title: 'Unregister Federated Domain',
+      description: 'Remove a federated domain from the central index and prune all its cached contracts, TCKs, revisions, and search vectors.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['domain'],
+        properties: {
+          domain: { type: 'string' },
+          registry: { type: 'string' },
+          token_env: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['federate', 'unregister', strArg(a, 'domain')];
+        pushFlag(argv, 'registry', a.registry);
+        pushFlag(argv, 'token-env', a.token_env);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_federate_sync',
+      title: 'Trigger Federated Domain Sync',
+      description: 'Trigger an immediate on-demand re-sync of a registered federated domain.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['domain'],
+        properties: {
+          domain: { type: 'string' },
+          registry: { type: 'string' },
+          token_env: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['federate', 'sync', strArg(a, 'domain')];
+        pushFlag(argv, 'registry', a.registry);
+        pushFlag(argv, 'token-env', a.token_env);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_auth_register',
+      title: 'Register Registry Publisher',
+      description: 'Register a publisher handle via GitHub token or GitHub Actions OIDC JWT and store the issued token securely.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['handle'],
+        properties: {
+          handle: { type: 'string' },
+          github_token_env: { type: 'string' },
+          oidc_jwt: { type: 'string' },
+          registry: { type: 'string' },
+          no_save: { type: 'boolean' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['auth', 'register', strArg(a, 'handle')];
+        pushFlag(argv, 'github-token-env', a.github_token_env);
+        pushFlag(argv, 'oidc-jwt', a.oidc_jwt);
+        pushFlag(argv, 'registry', a.registry);
+        if (a.no_save) argv.push('--no-save');
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_auth_domain_challenge',
+      title: 'Request Domain Ownership Challenge',
+      description: 'Request a .well-known or DNS TXT verification challenge to claim a domain namespace on the registry.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['domain'],
+        properties: {
+          domain: { type: 'string' },
+          method: { type: 'string', enum: ['well-known', 'dns-txt'] },
+          registry: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['auth', 'domain-challenge', strArg(a, 'domain')];
+        pushFlag(argv, 'method', a.method);
+        pushFlag(argv, 'registry', a.registry);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_auth_domain_verify',
+      title: 'Verify Domain Ownership Challenge',
+      description: 'Verify a pending domain ownership challenge via HTTPS .well-known or Cloudflare DoH DNS TXT lookup.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['domain'],
+        properties: {
+          domain: { type: 'string' },
+          challenge_id: { type: 'string' },
+          method: { type: 'string', enum: ['well-known', 'dns-txt'] },
+          registry: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['auth', 'domain-verify', strArg(a, 'domain')];
+        pushFlag(argv, 'challenge-id', a.challenge_id);
+        pushFlag(argv, 'method', a.method);
+        pushFlag(argv, 'registry', a.registry);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_auth_tokens',
+      title: 'Manage Publisher API Tokens',
+      description: 'List, create, or revoke scoped publisher API tokens on the registry.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['action'],
+        properties: {
+          action: { type: 'string', enum: ['list', 'create', 'revoke'] },
+          label: { type: 'string' },
+          scopes: { type: 'array', items: { type: 'string' } },
+          expires_in_days: { type: 'integer' },
+          token_id: { type: 'string' },
+          registry: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const action = strArg(a, 'action');
+        if (action === 'create') {
+          const argv = ['auth', 'token-create'];
+          pushFlag(argv, 'label', a.label);
+          const scopes = strArrayArg(a, 'scopes');
+          if (scopes && scopes.length > 0) pushFlag(argv, 'scopes', scopes.join(','));
+          pushFlag(argv, 'expires-in-days', a.expires_in_days);
+          pushFlag(argv, 'registry', a.registry);
+          return run(argv);
+        }
+        if (action === 'revoke') {
+          const argv = ['auth', 'token-revoke', strArg(a, 'token_id')];
+          pushFlag(argv, 'registry', a.registry);
+          return run(argv);
+        }
+        const argv = ['auth', 'token-list'];
+        pushFlag(argv, 'registry', a.registry);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_providers_directory',
+      title: 'Browse Registry Provider Directory',
+      description: 'Query published provider implementations and TCK conformance attestations from configured catalogs or registry.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          contract: { type: 'string' },
+          trust: { type: 'string' },
+          provider_id: { type: 'string' },
+          tck_passed: { type: 'boolean' },
+          registry: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['providers', 'directory'];
+        pushFlag(argv, 'contract', a.contract);
+        pushFlag(argv, 'trust', a.trust);
+        pushFlag(argv, 'provider-id', a.provider_id);
+        if (a.tck_passed) argv.push('--tck-passed');
+        pushFlag(argv, 'registry', a.registry);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_providers_attest',
+      title: 'Publish Provider TCK Attestation',
+      description: 'Submit a signed/authenticated provider TCK conformance attestation record to the registry directory.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['provider_id', 'contract_id', 'contract_version'],
+        properties: {
+          provider_id: { type: 'string' },
+          contract_id: { type: 'string' },
+          contract_version: { type: 'string' },
+          plugin_name: { type: 'string' },
+          plugin_version: { type: 'string' },
+          repository_url: { type: 'string' },
+          marketplace: { type: 'string' },
+          tck_passed: { type: 'boolean' },
+          checks_passed: { type: 'integer' },
+          checks_total: { type: 'integer' },
+          tck_sha256: { type: 'string' },
+          summary: { type: 'string' },
+          registry: { type: 'string' },
+          token_env: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = [
+          'providers',
+          'attest',
+          '--provider-id',
+          strArg(a, 'provider_id'),
+          '--contract-id',
+          strArg(a, 'contract_id'),
+          '--contract-version',
+          strArg(a, 'contract_version'),
+        ];
+        pushFlag(argv, 'plugin-name', a.plugin_name);
+        pushFlag(argv, 'plugin-version', a.plugin_version);
+        pushFlag(argv, 'repository-url', a.repository_url);
+        pushFlag(argv, 'marketplace', a.marketplace);
+        if (a.tck_passed !== false) argv.push('--tck-passed');
+        pushFlag(argv, 'checks-passed', a.checks_passed);
+        pushFlag(argv, 'checks-total', a.checks_total);
+        pushFlag(argv, 'tck-sha256', a.tck_sha256);
+        pushFlag(argv, 'summary', a.summary);
+        pushFlag(argv, 'registry', a.registry);
+        pushFlag(argv, 'token-env', a.token_env);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_lock_generate',
+      title: 'Generate Workspace Contract Lockfile',
+      description: 'Resolve workspace contract dependencies and write deterministic SHA-256 pinned harness-spi.lock.json.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          contracts: { type: 'array', items: { type: 'string' } },
+          workspace: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['lock', 'generate'];
+        const contracts = strArrayArg(a, 'contracts');
+        if (contracts && contracts.length > 0) pushFlag(argv, 'contracts', contracts.join(','));
+        pushFlag(argv, 'workspace', a.workspace);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_lock_verify',
+      title: 'Verify Workspace Contract Lockfile',
+      description: 'Verify SHA-256 digests in harness-spi.lock.json against resolved/cached contract and TCK artifacts.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: { workspace: { type: 'string' } },
+      },
+      handler: async (a) => {
+        const argv = ['lock', 'verify'];
+        pushFlag(argv, 'workspace', a.workspace);
         return run(argv);
       },
     },

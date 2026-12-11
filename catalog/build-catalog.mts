@@ -17,7 +17,7 @@ import { TEMPLATES } from './src/templates.mts';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const OUT = path.join(ROOT, 'dist', 'catalog');
-const CATALOG_VERSION = '0.8.0';
+const CATALOG_VERSION = '0.9.0';
 const SPI_VERSION = '0.2';
 
 function sha256(str: string): string {

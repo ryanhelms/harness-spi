@@ -8,25 +8,53 @@ import {
   type CatalogDiscoverResult,
   type CatalogIndexSectionResult,
   type CatalogPatternResult,
+  type CatalogProvidersResult,
   type CatalogSchemaResult,
   type CatalogSearchResult,
   type CatalogTemplateResult,
 } from './catalog-client.mts';
 import { planPluginConstruction, type ConstructPlanResult } from './construct.mts';
 import {
+  createPublisherToken,
+  deleteContract,
+  deprecateContract,
   diffContracts,
   fetchRegistryFeed,
+  fetchRegistryProviders,
   initContractScaffold,
   lintContract,
+  listPublisherTokens,
   loadContractDir,
   publishContract,
+  publishProviderAttestation,
   registerFederatedDomain,
+  registerPublisher,
+  requestDomainChallenge,
+  revokePublisherToken,
+  syncFederatedDomain,
+  unregisterFederatedDomain,
+  verifyDomainChallenge,
+  yankContractVersion,
+  type ContractDeprecationResult,
   type ContractDiffResult,
   type ContractLintResult,
+  type CreatePublisherTokenResult,
+  type DeleteContractResult,
+  type DomainChallengeResult,
+  type DomainChallengeType,
+  type DomainVerifyResult,
   type FederateRegisterResult,
+  type FederateSyncResult,
+  type FederateUnregisterResult,
+  type FetchRegistryProvidersResult,
   type InitContractResult,
+  type ListPublisherTokensResult,
   type PublishContractResult,
+  type PublishProviderAttestationResult,
+  type RegisterPublisherResult,
   type RegistryFeedResult,
+  type RevokePublisherTokenResult,
+  type YankContractVersionResult,
 } from './contracts-lifecycle.mts';
 import {
   bindContract,
@@ -49,6 +77,11 @@ import {
   type EventDispatchResult,
 } from './events.mts';
 import {
+  generateLockfile,
+  verifyLockfile,
+  type GenerateLockfileResult,
+} from './lockfile.mts';
+import {
   SPI_VERSION,
   checkDescriptorPermissions,
   resolveSpiHome,
@@ -57,6 +90,18 @@ import {
   spiRunDir,
   writeJsonAtomic,
 } from './paths.mts';
+import {
+  buildStaticRegistry,
+  exportWorkerTemplate,
+  initRegistryScaffold,
+  validateStaticRegistry,
+  type BuildStaticRegistryResult,
+  type ExportWorkerTemplateResult,
+  type InitRegistryResult,
+  type RegistrySigningKeyConfig,
+  type ValidateStaticRegistryResult,
+} from './registry-builder.mts';
+import { generateRegistryKeypair } from './signing.mts';
 import {
   compareSemver,
   contractVersionMatchesChannel,
@@ -84,6 +129,7 @@ import type {
   ExplainReport,
   FailMode,
   HealthCheckResult,
+  LockVerifyResult,
   PermissionCheckResult,
   ProviderDescriptor,
   SpiConfig,
@@ -139,8 +185,13 @@ export interface SearchActionArgs extends WorkspaceScopedArgs {
   readonly lang?: string | null;
   readonly feature?: string | null;
   readonly tag?: string | null;
+  readonly trust?: string | null;
+  readonly status?: string | null;
+  readonly namespace?: string | null;
+  readonly sourceDomain?: string | null;
   readonly maxTokens?: number | string | null;
   readonly limit?: number | string | null;
+  readonly offset?: number | string | null;
 }
 
 export interface IdActionArgs extends WorkspaceScopedArgs {
@@ -368,6 +419,7 @@ export interface ConfigCatalogAddArgs extends WorkspaceScopedArgs {
   readonly source?: string;
   readonly priority?: number;
   readonly domains?: readonly string[];
+  readonly scopes?: readonly string[];
   readonly authTokenEnv?: string | null;
   readonly verifyIntegrity?: boolean;
 }
@@ -409,6 +461,150 @@ export interface CodegenAddTargetArgs extends WorkspaceScopedArgs {
 export interface CodegenVerifyTargetArgs extends WorkspaceScopedArgs {
   readonly lang?: string;
   readonly out?: string | null;
+}
+
+export interface RegistryInitArgs extends WorkspaceScopedArgs {
+  readonly dir?: string;
+  readonly domain?: string;
+  readonly registryId?: string;
+  readonly name?: string;
+  readonly baseUrl?: string;
+  readonly includeProviders?: boolean;
+}
+
+export interface RegistryBuildArgs extends WorkspaceScopedArgs {
+  readonly dir?: string;
+  readonly outDir?: string;
+  readonly out?: string;
+  readonly domain?: string;
+  readonly registryId?: string;
+  readonly name?: string;
+  readonly baseUrl?: string;
+  readonly catalogVersion?: string;
+  readonly trust?: string;
+  readonly sign?: boolean;
+  readonly signKeyPath?: string | null;
+  readonly kid?: string | null;
+}
+
+export interface RegistryValidateArgs extends WorkspaceScopedArgs {
+  readonly dir?: string;
+}
+
+export interface RegistryExportWorkerArgs extends WorkspaceScopedArgs {
+  readonly outDir?: string;
+  readonly out?: string;
+  readonly domain?: string;
+  readonly registryId?: string;
+  readonly name?: string;
+  readonly baseUrl?: string;
+}
+
+export interface ContractDeprecateArgs extends WorkspaceScopedArgs {
+  readonly contract?: string;
+  readonly reason?: string;
+  readonly replacementId?: string | null;
+  readonly registry?: string | null;
+  readonly tokenEnv?: string;
+}
+
+export interface ContractYankArgs extends WorkspaceScopedArgs {
+  readonly contract?: string;
+  readonly version?: string;
+  readonly reason?: string;
+  readonly registry?: string | null;
+  readonly tokenEnv?: string;
+}
+
+export interface ContractDeleteArgs extends WorkspaceScopedArgs {
+  readonly contract?: string;
+  readonly registry?: string | null;
+  readonly tokenEnv?: string;
+}
+
+export interface FederateDomainArgs extends WorkspaceScopedArgs {
+  readonly domain?: string;
+  readonly registry?: string | null;
+  readonly tokenEnv?: string;
+}
+
+export interface AuthRegisterArgs extends WorkspaceScopedArgs {
+  readonly handle?: string;
+  readonly githubToken?: string | null;
+  readonly githubTokenEnv?: string;
+  readonly oidcJwt?: string | null;
+  readonly label?: string;
+  readonly noSave?: boolean;
+  readonly registry?: string | null;
+  readonly tokenEnv?: string;
+}
+
+export interface AuthDomainChallengeArgs extends WorkspaceScopedArgs {
+  readonly domain?: string;
+  readonly method?: DomainChallengeType | string;
+  readonly registry?: string | null;
+  readonly tokenEnv?: string;
+}
+
+export interface AuthDomainVerifyArgs extends WorkspaceScopedArgs {
+  readonly domain?: string;
+  readonly challengeId?: string;
+  readonly method?: DomainChallengeType | string;
+  readonly registry?: string | null;
+  readonly tokenEnv?: string;
+}
+
+export interface AuthTokenCreateArgs extends WorkspaceScopedArgs {
+  readonly label?: string;
+  readonly scopes?: readonly string[];
+  readonly expiresInDays?: number;
+  readonly registry?: string | null;
+  readonly tokenEnv?: string;
+}
+
+export interface AuthTokenListArgs extends WorkspaceScopedArgs {
+  readonly registry?: string | null;
+  readonly tokenEnv?: string;
+}
+
+export interface AuthTokenRevokeArgs extends WorkspaceScopedArgs {
+  readonly tokenId?: string;
+  readonly registry?: string | null;
+  readonly tokenEnv?: string;
+}
+
+export interface ProvidersDirectoryArgs extends WorkspaceScopedArgs {
+  readonly contract?: string | null;
+  readonly trust?: string | null;
+  readonly providerId?: string | null;
+  readonly tckPassed?: boolean | null;
+  readonly registry?: string | null;
+}
+
+export interface ProvidersAttestArgs extends WorkspaceScopedArgs {
+  readonly providerId?: string;
+  readonly contractId?: string;
+  readonly contractVersion?: string;
+  readonly pluginName?: string;
+  readonly pluginVersion?: string;
+  readonly repositoryUrl?: string | null;
+  readonly marketplace?: string | null;
+  readonly tckPassed?: boolean;
+  readonly tckChecksPassed?: number;
+  readonly tckChecksTotal?: number;
+  readonly tckSha256?: string | null;
+  readonly summary?: string;
+  readonly registry?: string | null;
+  readonly tokenEnv?: string;
+}
+
+export interface LockGenerateArgs extends WorkspaceScopedArgs {
+  readonly contracts?: readonly string[];
+  readonly lockfileName?: string;
+}
+
+export interface LockVerifyArgs extends WorkspaceScopedArgs {
+  readonly lockfileName?: string;
 }
 
 export interface CodegenResult {
@@ -654,11 +850,30 @@ export interface CliActionMap {
   'validate.plugin': CliActionSpec<ValidatePluginArgs, PluginValidationResult>;
   'semver.check': CliActionSpec<SemverCheckArgs, SemverCheckResult>;
   'federate.register': CliActionSpec<FederateRegisterArgs, FederateRegisterResult>;
+  'federate.unregister': CliActionSpec<FederateDomainArgs, FederateUnregisterResult>;
+  'federate.sync': CliActionSpec<FederateDomainArgs, FederateSyncResult>;
+  'registry.init': CliActionSpec<RegistryInitArgs, InitRegistryResult>;
+  'registry.build': CliActionSpec<RegistryBuildArgs, BuildStaticRegistryResult>;
+  'registry.validate': CliActionSpec<RegistryValidateArgs, ValidateStaticRegistryResult>;
+  'registry.exportWorker': CliActionSpec<RegistryExportWorkerArgs, ExportWorkerTemplateResult>;
+  'contract.deprecate': CliActionSpec<ContractDeprecateArgs, ContractDeprecationResult>;
+  'contract.yank': CliActionSpec<ContractYankArgs, YankContractVersionResult>;
+  'contract.delete': CliActionSpec<ContractDeleteArgs, DeleteContractResult>;
+  'auth.register': CliActionSpec<AuthRegisterArgs, RegisterPublisherResult>;
+  'auth.domainChallenge': CliActionSpec<AuthDomainChallengeArgs, DomainChallengeResult>;
+  'auth.domainVerify': CliActionSpec<AuthDomainVerifyArgs, DomainVerifyResult>;
+  'auth.tokenCreate': CliActionSpec<AuthTokenCreateArgs, CreatePublisherTokenResult>;
+  'auth.tokenList': CliActionSpec<AuthTokenListArgs, ListPublisherTokensResult>;
+  'auth.tokenRevoke': CliActionSpec<AuthTokenRevokeArgs, RevokePublisherTokenResult>;
   feed: CliActionSpec<FeedArgs, RegistryFeedResult>;
   'construct.plan': CliActionSpec<ConstructPlanArgs, ConstructPlanResult>;
   'providers.list': CliActionSpec<ProvidersListArgs, ProvidersListResult>;
+  'providers.directory': CliActionSpec<ProvidersDirectoryArgs, FetchRegistryProvidersResult | CatalogProvidersResult>;
+  'providers.attest': CliActionSpec<ProvidersAttestArgs, PublishProviderAttestationResult>;
   'providers.register': CliActionSpec<ProvidersRegisterArgs, RegisterProviderResult>;
   'providers.unregister': CliActionSpec<ProvidersUnregisterArgs, UnregisterProviderResult>;
+  'lock.generate': CliActionSpec<LockGenerateArgs, GenerateLockfileResult>;
+  'lock.verify': CliActionSpec<LockVerifyArgs, LockVerifyResult>;
   explain: CliActionSpec<ExplainArgs, ExplainActionResult>;
   bind: CliActionSpec<BindArgs, BindContractResult>;
   verify: CliActionSpec<VerifyArgs, TckVerificationResult>;
@@ -761,8 +976,13 @@ export async function runCliAction(
         lang: args.lang || null,
         feature: args.feature || null,
         tag: args.tag || null,
+        trust: args.trust || null,
+        status: args.status || null,
+        namespace: args.namespace || null,
+        sourceDomain: args.sourceDomain || null,
         maxTokens: args.maxTokens ? Number(args.maxTokens) : null,
         limit: args.limit ? Number(args.limit) : 10,
+        offset: args.offset ? Number(args.offset) : null,
       });
     }
 
@@ -1447,6 +1667,7 @@ export async function runCliAction(
         priority: Number(args.priority ?? 200),
         enabled: true,
         ...(Array.isArray(args.domains) && args.domains.length > 0 ? { domains: args.domains } : {}),
+        ...(Array.isArray(args.scopes) && args.scopes.length > 0 ? { scopes: args.scopes } : {}),
         ...(args.authTokenEnv ? { authTokenEnv: String(args.authTokenEnv) } : {}),
         verifyIntegrity: args.verifyIntegrity !== false,
       });
@@ -1640,6 +1861,256 @@ export async function runCliAction(
         outDir: args.out ? path.resolve(cwd, args.out) : null,
         env,
         workspaceRoot,
+      });
+    }
+
+    case 'registry.init': {
+      const args = rawArgs as RegistryInitArgs;
+      if (!args.domain) throw new Error('Missing --domain <domain.tld>');
+      return initRegistryScaffold({
+        dir: args.dir ? path.resolve(cwd, args.dir) : cwd,
+        domain: args.domain,
+        registryId: args.registryId,
+        name: args.name,
+        baseUrl: args.baseUrl,
+        includeProviders: args.includeProviders,
+      });
+    }
+
+    case 'registry.build': {
+      const args = rawArgs as RegistryBuildArgs;
+      const sourceDir = path.resolve(cwd, args.dir || '.');
+      let signingKey: RegistrySigningKeyConfig | null = null;
+      if (args.signKeyPath) {
+        const rawKey = JSON.parse(fs.readFileSync(path.resolve(cwd, args.signKeyPath), 'utf8')) as RegistrySigningKeyConfig;
+        signingKey = rawKey;
+      } else if (args.sign) {
+        const kp = generateRegistryKeypair(args.kid || undefined);
+        signingKey = { kid: kp.kid, privateKeyPem: kp.privateKeyPem, publicKeyPem: kp.publicKeyPem };
+      }
+      return buildStaticRegistry({
+        dir: sourceDir,
+        ...(args.outDir || args.out ? { outDir: path.resolve(cwd, args.outDir || args.out!) } : {}),
+        signingKey,
+        domain: args.domain,
+        registryId: args.registryId,
+        name: args.name,
+        baseUrl: args.baseUrl,
+        catalogVersion: args.catalogVersion,
+        trust: args.trust,
+      });
+    }
+
+    case 'registry.validate': {
+      const args = rawArgs as RegistryValidateArgs;
+      return validateStaticRegistry(path.resolve(cwd, args.dir || '.'));
+    }
+
+    case 'registry.exportWorker': {
+      const args = rawArgs as RegistryExportWorkerArgs;
+      return exportWorkerTemplate({
+        outDir: path.resolve(cwd, args.outDir || args.out || 'worker-registry'),
+        domain: args.domain,
+        registryId: args.registryId,
+        name: args.name,
+        baseUrl: args.baseUrl,
+      });
+    }
+
+    case 'contract.deprecate': {
+      const args = rawArgs as ContractDeprecateArgs;
+      if (!args.contract) throw new Error('Missing contract id');
+      return deprecateContract({
+        contractId: args.contract,
+        reason: args.reason,
+        replacementId: args.replacementId,
+        registryUrl: args.registry || null,
+        tokenEnv: args.tokenEnv || 'HARNESS_SPI_TOKEN',
+        env,
+      });
+    }
+
+    case 'contract.yank': {
+      const args = rawArgs as ContractYankArgs;
+      if (!args.contract || !args.version) throw new Error('Both contract id and version are required');
+      return yankContractVersion({
+        contractId: args.contract,
+        version: args.version,
+        reason: args.reason,
+        registryUrl: args.registry || null,
+        tokenEnv: args.tokenEnv || 'HARNESS_SPI_TOKEN',
+        env,
+      });
+    }
+
+    case 'contract.delete': {
+      const args = rawArgs as ContractDeleteArgs;
+      if (!args.contract) throw new Error('Missing contract id');
+      return deleteContract({
+        contractId: args.contract,
+        registryUrl: args.registry || null,
+        tokenEnv: args.tokenEnv || 'HARNESS_SPI_TOKEN',
+        env,
+      });
+    }
+
+    case 'federate.unregister': {
+      const args = rawArgs as FederateDomainArgs;
+      if (!args.domain) throw new Error('Missing domain');
+      return unregisterFederatedDomain({
+        domain: args.domain,
+        registryUrl: args.registry || null,
+        tokenEnv: args.tokenEnv || 'HARNESS_SPI_TOKEN',
+        env,
+      });
+    }
+
+    case 'federate.sync': {
+      const args = rawArgs as FederateDomainArgs;
+      if (!args.domain) throw new Error('Missing domain');
+      return syncFederatedDomain({
+        domain: args.domain,
+        registryUrl: args.registry || null,
+        tokenEnv: args.tokenEnv || 'HARNESS_SPI_TOKEN',
+        env,
+      });
+    }
+
+    case 'auth.register': {
+      const args = rawArgs as AuthRegisterArgs;
+      if (!args.handle) throw new Error('Missing handle');
+      const ghEnv = args.githubTokenEnv || 'GITHUB_TOKEN';
+      const githubToken = args.githubToken || (env[ghEnv] ? String(env[ghEnv]).trim() : null);
+      return registerPublisher({
+        handle: args.handle,
+        githubToken,
+        oidcJwt: args.oidcJwt || null,
+        label: args.label,
+        noSave: args.noSave,
+        registryUrl: args.registry || null,
+        tokenEnv: args.tokenEnv || 'HARNESS_SPI_TOKEN',
+        env,
+      });
+    }
+
+    case 'auth.domainChallenge': {
+      const args = rawArgs as AuthDomainChallengeArgs;
+      if (!args.domain) throw new Error('Missing domain');
+      return requestDomainChallenge({
+        domain: args.domain,
+        challengeType: (args.method as DomainChallengeType) || 'well-known',
+        registryUrl: args.registry || null,
+        tokenEnv: args.tokenEnv || 'HARNESS_SPI_TOKEN',
+        env,
+      });
+    }
+
+    case 'auth.domainVerify': {
+      const args = rawArgs as AuthDomainVerifyArgs;
+      if (!args.domain) throw new Error('Missing domain');
+      return verifyDomainChallenge({
+        domain: args.domain,
+        challengeId: args.challengeId,
+        challengeType: (args.method as DomainChallengeType) || undefined,
+        registryUrl: args.registry || null,
+        tokenEnv: args.tokenEnv || 'HARNESS_SPI_TOKEN',
+        env,
+      });
+    }
+
+    case 'auth.tokenCreate': {
+      const args = rawArgs as AuthTokenCreateArgs;
+      return createPublisherToken({
+        label: args.label,
+        scopes: args.scopes,
+        expiresInDays: args.expiresInDays,
+        registryUrl: args.registry || null,
+        tokenEnv: args.tokenEnv || 'HARNESS_SPI_TOKEN',
+        env,
+      });
+    }
+
+    case 'auth.tokenList': {
+      const args = rawArgs as AuthTokenListArgs;
+      return listPublisherTokens({
+        registryUrl: args.registry || null,
+        tokenEnv: args.tokenEnv || 'HARNESS_SPI_TOKEN',
+        env,
+      });
+    }
+
+    case 'auth.tokenRevoke': {
+      const args = rawArgs as AuthTokenRevokeArgs;
+      if (!args.tokenId) throw new Error('Missing tokenId');
+      return revokePublisherToken({
+        tokenId: args.tokenId,
+        registryUrl: args.registry || null,
+        tokenEnv: args.tokenEnv || 'HARNESS_SPI_TOKEN',
+        env,
+      });
+    }
+
+    case 'providers.directory': {
+      const args = rawArgs as ProvidersDirectoryArgs;
+      if (args.registry || args.providerId || args.tckPassed !== undefined) {
+        return fetchRegistryProviders({
+          contract: args.contract ?? null,
+          trust: args.trust ?? null,
+          providerId: args.providerId ?? null,
+          tckPassed: args.tckPassed ?? null,
+          registryUrl: args.registry || null,
+          env,
+        });
+      }
+      const client = createCatalogClient({ env });
+      return client.listProviders({
+        contract: args.contract ?? undefined,
+        trust: args.trust ?? undefined,
+      });
+    }
+
+    case 'providers.attest': {
+      const args = rawArgs as ProvidersAttestArgs;
+      if (!args.providerId || !args.contractId || !args.contractVersion) {
+        throw new Error('providerId, contractId, and contractVersion are required');
+      }
+      return publishProviderAttestation({
+        attestation: {
+          providerId: args.providerId,
+          contractId: args.contractId,
+          contractVersion: args.contractVersion,
+          pluginName: args.pluginName,
+          pluginVersion: args.pluginVersion,
+          repositoryUrl: args.repositoryUrl,
+          marketplace: args.marketplace,
+          tckPassed: Boolean(args.tckPassed),
+          tckChecksPassed: args.tckChecksPassed,
+          tckChecksTotal: args.tckChecksTotal,
+          tckSha256: args.tckSha256,
+          summary: args.summary,
+        },
+        registryUrl: args.registry || null,
+        tokenEnv: args.tokenEnv || 'HARNESS_SPI_TOKEN',
+        env,
+      });
+    }
+
+    case 'lock.generate': {
+      const args = rawArgs as LockGenerateArgs;
+      return generateLockfile({
+        workspaceRoot,
+        contracts: args.contracts,
+        env,
+        lockfileName: args.lockfileName,
+      });
+    }
+
+    case 'lock.verify': {
+      const args = rawArgs as LockVerifyArgs;
+      return verifyLockfile({
+        workspaceRoot,
+        env,
+        lockfileName: args.lockfileName,
       });
     }
 
