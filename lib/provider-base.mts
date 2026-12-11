@@ -146,6 +146,9 @@ export abstract class SpiProviderBase<TContract extends SpiContractDef> {
         error: { code: 'INVALID_REQUEST', message: 'Missing required wire envelope field "op"' },
       };
     }
+    if (raw.op === 'spi.ping') {
+      return { spi: SPI_VERSION, id: reqId, ok: true, provider: this.id, result: { pong: true } };
+    }
     try {
       const result = await this.handle(
         raw.op as Extract<keyof TContract['operations'], string>,

@@ -108,10 +108,12 @@ function sampleParamsForOp(contractId: string, opName: string, opDef?: ContractO
     return { repoRoot: '.', harness: 'claude', maxTokens: 1500 };
   }
   if (contractId === 'agent-messaging@1') {
-    if (opName === 'send') return { to: 'codex', body: 'Hello from Harness SPI Studio Playground' };
+    if (opName === 'status') return {};
+    if (opName === 'send') return { to: '__tck_probe__', body: 'Hello from Harness SPI Studio Playground' };
+    if (opName === 'inbox') return { limit: 20 };
     if (opName === 'rooms') return { includeArchived: false, limit: 20 };
     if (opName === 'peers') return { status: 'online', limit: 50 };
-    if (opName === 'ack') return { messageId: 'msg_mock_1', status: 'handled' };
+    if (opName === 'ack') return { messageId: 'tck-msg-1', status: 'handled' };
     if (opName === 'webhook-verify') {
       return {
         payload: '{"event":"ping"}',
@@ -120,6 +122,63 @@ function sampleParamsForOp(contractId: string, opName: string, opDef?: ContractO
         maxSkewSeconds: 300,
       };
     }
+  }
+  if (contractId === 'rulebook-engine@0.1') {
+    if (opName === 'status') return { repoRoot: '.' };
+    if (opName === 'effective-rules') return { repoRoot: '.', harness: 'claude', scope: 'merged' };
+    if (opName === 'sync') return { repoRoot: '.', checkOnly: true };
+    if (opName === 'subscribe') return { source: '__tck_probe__', repoRoot: '.' };
+    if (opName === 'explain') return { ruleId: 'strict-typescript', repoRoot: '.' };
+  }
+  if (contractId === 'secret-provider@0.1') {
+    if (opName === 'resolve-env') return { names: ['__TCK_PROBE_SECRET__'], namespace: 'ci' };
+    if (opName === 'list-names') return {};
+    if (opName === 'provision') return { names: ['__TCK_PROBE_SECRET__'], target: '__tck_probe__', dryRun: true };
+    if (opName === 'health') return {};
+  }
+  if (contractId === 'dlp-sanitizer@0.1') {
+    if (opName === 'scan-payload') {
+      return {
+        text: 'Deployment notification for ops-oncall@example.com on host 10.24.0.12 (password=${VAULT_PASS})',
+        payload: { actor: 'devops@example.com', service: 'harness-spi', env: 'staging' },
+        direction: 'egress',
+        channel: 'cli',
+        failOnSeverity: 'high',
+      };
+    }
+    if (opName === 'redact-payload') {
+      return {
+        text: 'Notify devops@example.com after verification at https://status.example.com.',
+        payload: { contact: 'ops-oncall@example.org', service: 'harness-spi' },
+        replacement: '[REDACTED]',
+        direction: 'egress',
+        channel: 'cli',
+      };
+    }
+  }
+  if (contractId === 'agent-invocation@0.1') {
+    if (opName === 'list-targets') return { harness: null, includeUnavailable: true };
+    if (opName === 'invoke-turn') return { prompt: 'TCK health ping', cwd: '.', readOnly: true, timeoutMs: 5000 };
+    if (opName === 'fanout') return { targets: ['default'], prompt: 'TCK fanout ping', cwd: '.', readOnly: true, timeoutMs: 5000, maxConcurrency: 2 };
+    if (opName === 'list-sessions') return { limit: 10 };
+  }
+  if (contractId === 'plugin-lifecycle@0.1') {
+    if (opName === 'audit') return { repoRoot: '.', strict: false };
+    if (opName === 'scaffold') {
+      return {
+        name: 'sample-plugin',
+        dir: '/tmp/harness-spi-scaffold-preview',
+        template: 'minimal',
+        description: 'Sample scaffold validation preview',
+      };
+    }
+    if (opName === 'validate-deploy') return { repoRoot: '.' };
+    if (opName === 'configure-deploy') return { repoRoot: '.', dryRun: true };
+    if (opName === 'bump-version') return { repoRoot: '.', version: 'patch', dryRun: true };
+    if (opName === 'vendor') return { repoRoot: '.', checkOnly: true };
+  }
+  if (contractId === 'harness-catalog@1') {
+    if (opName === 'list-definitions') return {};
   }
   if (contractId === 'voice-profile@0.1') {
     if (opName === 'get-profile') return {};
