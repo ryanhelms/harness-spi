@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createFsCatalogStore, handleCatalogRequest } from './handler.mjs';
 
-const DEFAULT_CATALOG_DIR = path.resolve(fileURLToPath(new URL('../dist-catalog', import.meta.url)));
+const DEFAULT_CATALOG_DIR = path.resolve(fileURLToPath(new URL('../dist/catalog', import.meta.url)));
 
 export function startCatalogServer({
   catalogDir = DEFAULT_CATALOG_DIR,

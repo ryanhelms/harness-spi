@@ -1,6 +1,8 @@
 {
-  "name": "harness-spi",
-  "include": [
+  "$comment": "Vendored into ryanhelms/marketplace by CI; test/, catalog/, server/, studio/, site/, .rules/, and .agents/ are excluded from the ultra-thin marketplace plugin copy.",
+  "enabled": true,
+  "test": "npm test",
+  "output": [
     ".claude-plugin",
     ".codex-plugin",
     ".antigravity-plugin",
@@ -12,8 +14,8 @@
     "lib",
     "scripts",
     "skills",
-    "LICENSE",
+    "package.json",
     "README.md",
-    "package.json"
+    "LICENSE"
   ]
 }

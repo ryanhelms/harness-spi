@@ -15,7 +15,7 @@ import { buildBaseObjects } from './src/base-objects.mjs';
 import { TEMPLATES } from './src/templates.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
-const OUT = path.join(ROOT, 'dist-catalog');
+const OUT = path.join(ROOT, 'dist', 'catalog');
 const CATALOG_VERSION = '0.1.0';
 const SPI_VERSION = '0.1';
 
@@ -250,7 +250,7 @@ export function buildCatalog(outDir = OUT) {
   writeArtifact('/v0.1/templates/index.json', { spiVersion: SPI_VERSION, count: templateIndex.length, items: templateIndex });
 
   // 7. Spec metadata
-  const rfcPath = path.join(ROOT, 'spec', 'RFC-0001.md');
+  const rfcPath = path.join(ROOT, 'docs', 'reference', 'rfc-0001.md');
   const rfcMd = fs.existsSync(rfcPath) ? fs.readFileSync(rfcPath, 'utf8') : '# Harness SPI v0.1\n';
   writeArtifact('/v0.1/spec.md', rfcMd, { isJson: false });
   writeArtifact('/v0.1/spec.json', {

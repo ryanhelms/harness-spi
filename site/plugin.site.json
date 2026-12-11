@@ -1,0 +1,74 @@
+{
+  "name": "harness-spi",
+  "displayName": "Harness SPI",
+  "version": "0.1.0",
+  "headline": "Open Service Provider Interface & HTTP-discoverable IoC framework for AI coding harnesses",
+  "summary": "Vendor-neutral Plugin-to-Plugin IoC / DI, Extension Points, Pipelines, IPC, and Typed Events specification powered by an AI-optimized Cloudflare edge registry (D1 FTS5 + R2 + Vectorize v2), thin SDK + TCK plugin (MCP -> CLI -> HTTP), and interactive SEP-1865 MCP Apps Studio.",
+  "marketplace": "ryanhelms/marketplace",
+  "marketplaceAlias": "ryanhelms",
+  "repository": "https://github.com/ryanhelms/harness-spi",
+  "license": "MIT",
+  "customDomain": "harness-spi.helms.ai",
+  "harnesses": [
+    {
+      "id": "claude",
+      "label": "Claude Code",
+      "command": "/plugin install harness-spi --marketplace ryanhelms/marketplace",
+      "note": "Installs the ultra-thin SDK + TCK plugin referencing https://harness-spi.helms.ai."
+    },
+    {
+      "id": "codex",
+      "label": "OpenAI Codex",
+      "command": "codex plugin marketplace add https://github.com/ryanhelms/marketplace",
+      "note": "Enable harness-spi@ryanhelms in /plugins."
+    },
+    {
+      "id": "antigravity",
+      "label": "Google Antigravity",
+      "command": "cp -R plugins/harness-spi ~/.gemini/config/plugins/harness-spi",
+      "note": "Includes the interactive SEP-1865 MCP Apps Studio in the side pane and sidebar."
+    }
+  ],
+  "capabilities": [
+    {
+      "kind": "skill",
+      "name": "harness-spi-author",
+      "summary": "Discover live contracts & polyglot base objects over HTTP, construct zero-coupling provider/consumer plugins, and verify with the live TCK."
+    },
+    {
+      "kind": "skill",
+      "name": "harness-spi-studio",
+      "summary": "Launch the interactive Harness SPI Studio MCP App, inspect the 6-tier IoC dependency graph, bind providers, and test events."
+    },
+    {
+      "kind": "mcp",
+      "name": "harness-spi",
+      "summary": "Contract-bound SDK MCP server (17 model tools + 3 app-only tools + ui://harness-spi/studio.html SEP-1865 MCP App) delegating 1:1 through the CLI to https://harness-spi.helms.ai."
+    }
+  ],
+  "quickstart": [
+    {
+      "title": "Discover live contracts, base objects, and patterns over HTTPS",
+      "command": "node scripts/harness-spi.mjs catalog discover --json"
+    },
+    {
+      "title": "Hybrid semantic + BM25 search across core, community, and federated contracts",
+      "command": "node scripts/harness-spi.mjs search \"policy guard pipeline\" --kind contract --json"
+    },
+    {
+      "title": "Scaffold a custom contract and verify SemVer compatibility",
+      "command": "node scripts/harness-spi.mjs contract init @acme/ticket-context@1 --cardinality collection"
+    },
+    {
+      "title": "Verify any installed provider against the live HTTP TCK conformance suite",
+      "command": "node scripts/harness-spi.mjs verify harness-discovery@1 harness-detection --json"
+    }
+  ],
+  "releases": [
+    {
+      "version": "0.1.0",
+      "date": "2026-12-11",
+      "summary": "Initial release of Harness SPI: RFC-0001 & RFC-0002 specifications, AI-optimized Cloudflare edge registry at harness-spi.helms.ai (Workers + Static Assets + D1 FTS5 + R2 immutable SemVer artifacts + Vectorize v2 hybrid semantic/BM25 search + federated domain sync), thin contract-bound MCP -> CLI -> HTTP SDK + data-driven TCK plugin, and SEP-1865 MCP Apps Visual Studio."
+    }
+  ]
+}

@@ -39,6 +39,12 @@ Usage:
   harness-spi catalog discover [--json]
   harness-spi search <query> [--kind ...] [--cardinality ...] [--lang ...] [--transport ...] [--max-tokens N] [--json]
   harness-spi contract get <contract-id> [--fields ...] [--json]
+  harness-spi contract init <contract-id> [--cardinality singleton|collection|pipeline] [--fail-mode fail-open|fail-closed] [--dir <dir>] [--json]
+  harness-spi contract lint <dir|contract.json> [--json]
+  harness-spi contract diff <old-file|contract-id> <new-dir|contract.json> [--json]
+  harness-spi contract publish <dir> [--registry <url>] [--token-env HARNESS_SPI_TOKEN] [--json]
+  harness-spi federate register <https://domain/.well-known/harness-spi.json> [--registry <url>] [--json]
+  harness-spi feed [--registry <url>] [--json]
   harness-spi base-objects get <id> [--lang ...] [--fields ...] [--json]
   harness-spi construct plan --contract <id> [--role provider|consumer|extension-contributor|pipeline-guard] [--lang esm|ts|python|go|bash] [--transport static|state|exec|ipc|hybrid] [--json]
   harness-spi providers list [--contract <id>] [--json]
@@ -97,6 +103,33 @@ async function main() {
     });
   } else if (cmd === 'contract' && sub === 'get') {
     res = await runCliAction('contract.get', { contract: arg1 || flags.contract, fields: flags.fields });
+  } else if (cmd === 'contract' && sub === 'init') {
+    res = await runCliAction('contract.init', {
+      contract: arg1 || flags.contract,
+      name: flags.name,
+      cardinality: flags.cardinality || 'singleton',
+      failMode: flags['fail-mode'],
+      summary: flags.summary || '',
+      dir: flags.dir || process.cwd(),
+    });
+  } else if (cmd === 'contract' && sub === 'lint') {
+    res = await runCliAction('contract.lint', { path: arg1 || flags.dir || flags.file });
+  } else if (cmd === 'contract' && sub === 'diff') {
+    res = await runCliAction('contract.diff', { oldPath: arg1, newPath: arg2 });
+  } else if (cmd === 'contract' && sub === 'publish') {
+    res = await runCliAction('contract.publish', {
+      dir: arg1 || flags.dir,
+      registry: flags.registry,
+      tokenEnv: flags['token-env'],
+    });
+  } else if (cmd === 'federate' && (sub === 'register' || !sub)) {
+    res = await runCliAction('federate.register', {
+      wellKnownUrl: arg1 || sub || flags.url,
+      registry: flags.registry,
+      tokenEnv: flags['token-env'],
+    });
+  } else if (cmd === 'feed') {
+    res = await runCliAction('feed', { registry: flags.registry });
   } else if (cmd === 'base-objects' && sub === 'get') {
     res = await runCliAction('baseObjects.get', { id: arg1 || flags.id, lang: flags.lang, fields: flags.fields });
   } else if (cmd === 'construct' && sub === 'plan') {

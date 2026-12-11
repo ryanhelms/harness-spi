@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Harness SPI — Open Service Provider Interface</title>
+    <meta
+      name="description"
+      content="Open Service Provider Interface (SPI), AI-optimized HTTP contract registry (D1 + R2 + Vectorize), SDK, TCK, and SEP-1865 MCP Apps Studio for AI coding harnesses."
+    />
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem('helms-plugin-theme');
+          if (stored === 'light' || stored === 'dark') {
+            document.documentElement.dataset.theme = stored;
+          }
+        } catch (_) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
