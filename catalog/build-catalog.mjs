@@ -16,7 +16,7 @@ import { TEMPLATES } from './src/templates.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const OUT = path.join(ROOT, 'dist', 'catalog');
-const CATALOG_VERSION = '0.2.0';
+const CATALOG_VERSION = '0.3.0';
 const SPI_VERSION = '0.2';
 
 function sha256(str) {

@@ -15,6 +15,7 @@ export const SCHEMAS = {
       spiVersion: { enum: ['0.1', '0.2'] },
       contract: { type: 'string', pattern: EPOCH_CONTRACT_PATTERN },
       contractVersion: { type: 'string', pattern: SEMVER_PATTERN, description: 'Exact SemVer contract revision implemented by this provider (defaults to <major>.0.0 or 0.<minor>.0 on legacy v0.1 descriptors).' },
+      contractUri: { type: 'string', description: 'Optional explicit authoritative Contract URI (https://, file://, or spi://) overriding default channel resolution.' },
       id: { type: 'string', pattern: '^[a-z0-9][a-z0-9._-]{0,63}$' },
       name: { type: 'string' },
       version: { type: 'string' },
@@ -138,6 +139,7 @@ export const SCHEMAS = {
           properties: {
             contract: { type: 'string', pattern: EPOCH_CONTRACT_PATTERN },
             contractVersion: { type: 'string', pattern: SEMVER_PATTERN },
+            contractUri: { type: 'string' },
             id: { type: 'string' },
           },
         },
@@ -149,6 +151,7 @@ export const SCHEMAS = {
           properties: {
             contract: { type: 'string', pattern: EPOCH_CONTRACT_PATTERN },
             contractRange: { type: 'string' },
+            contractUri: { type: 'string' },
           },
         },
       },

@@ -17,6 +17,22 @@ async function main() {
     process.exit(1);
   }
 
+  const pkgVersion = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).version;
+
+  // Wait up to 20s for the freshly deployed Worker version to propagate before seeding
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    try {
+      const probe = await fetch(`${targetBase}/.well-known/harness-spi.json`, { signal: AbortSignal.timeout(4000) });
+      if (probe.ok) {
+        const wk = await probe.json();
+        if (wk?.catalogVersion === pkgVersion) break;
+      }
+    } catch {
+      // retry
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+
   const built = buildCatalog(path.join(REPO_ROOT, 'dist', 'catalog'));
   const distDir = built.outDir;
   const searchIdx = JSON.parse(fs.readFileSync(path.join(distDir, 'v0.1', 'search-index.json'), 'utf8'));
