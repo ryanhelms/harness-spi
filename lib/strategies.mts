@@ -212,6 +212,12 @@ export class TransformChainStrategy extends SpiPipelineStrategy<Record<string, u
         continue;
       }
       if (res.result?.payload !== undefined) current = { ...current, payload: res.result.payload };
+      if (typeof res.result?.redactedText === 'string') {
+        current = { ...current, text: res.result.redactedText };
+      }
+      if (res.result?.redactedPayload && typeof res.result.redactedPayload === 'object' && !Array.isArray(res.result.redactedPayload)) {
+        current = { ...current, payload: res.result.redactedPayload };
+      }
       if (Array.isArray(res.result?.annotations)) annotations.push(...res.result.annotations);
       if (res.result?.halt === true) {
         return {

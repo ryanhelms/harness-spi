@@ -145,6 +145,129 @@ test('All 8 new reference contract providers pass spi_tck_verify and spi_invoke 
     assert.equal(scanOut.invocation.output?.decision, 'ask');
     assert.equal(scanOut.invocation.output?.clean, false);
     assert.ok((scanOut.invocation.output?.findingCount ?? 0) >= 2);
+
+    // Register a second stdio DLP provider (priority 200) and verify auto pipeline synthesis + chaining
+    const customDlpPath = path.join(tmp, 'demo-secret-dlp.mjs');
+    fs.writeFileSync(
+      customDlpPath,
+      [
+        "import readline from 'node:readline';",
+        'const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });',
+        'rl.on("line", (line) => {',
+        '  if (!line.trim()) return;',
+        '  const req = JSON.parse(line);',
+        '  const p = req.params || {};',
+        '  const text = typeof p.text === "string" ? p.text : "";',
+        '  const payload = p.payload && typeof p.payload === "object" ? { ...p.payload } : null;',
+        '  const findings = [];',
+        '  const marker = "DEMO_" + "ALPHA_123";',
+        '  let nextText = p.text ?? null;',
+        '  if (typeof nextText === "string" && nextText.includes(marker)) {',
+        '    findings.push({ ruleId: "demo.secret", category: "secret", severity: "high", path: "text", matchPreview: "[DEMO]" });',
+        '    nextText = nextText.replaceAll(marker, "[REDACTED_SECRET]");',
+        '  }',
+        '  let nextPayload = payload;',
+        '  if (nextPayload && nextPayload.code === marker) {',
+        '    findings.push({ ruleId: "demo.secret", category: "secret", severity: "high", path: "payload.code", matchPreview: "[DEMO]" });',
+        '    nextPayload = { ...nextPayload, code: "[REDACTED_SECRET]" };',
+        '  }',
+        '  const changed = findings.length > 0;',
+        '  if (req.op === "scan-payload") {',
+        '    const dec = changed && (p.failOnSeverity === "medium" || p.failOnSeverity === "high") ? "deny" : changed ? "ask" : "allow";',
+        '    process.stdout.write(JSON.stringify({ spi: "0.1", id: req.id, ok: true, result: { decision: dec, clean: !changed, findings, findingCount: findings.length, provider: "demo-secret-dlp" } }) + "\\n");',
+        '  } else if (req.op === "redact-payload") {',
+        '    process.stdout.write(JSON.stringify({ spi: "0.1", id: req.id, ok: true, result: { clean: !changed, changed, redactedText: nextText, redactedPayload: nextPayload, findings, findingCount: findings.length, provider: "demo-secret-dlp" } }) + "\\n");',
+        '  } else {',
+        '    process.stdout.write(JSON.stringify({ spi: "0.1", id: req.id, ok: true, result: { ok: true } }) + "\\n");',
+        '  }',
+        '});',
+      ].join('\n'),
+      { mode: 0o700 },
+    );
+    registerProvider(
+      {
+        contract: 'dlp-sanitizer@0.1',
+        contractVersion: '0.1.0',
+        id: 'demo-secret-dlp',
+        priority: 200,
+        features: ['scan-payload', 'redact-payload'],
+        transport: 'exec',
+        exec: { command: process.execPath, args: [customDlpPath] },
+      },
+      { env },
+    );
+
+    // 1) auto scan-payload aggregates findings & produces schema-valid DlpScanResult
+    const autoScanClean = await callMcp<
+      InvokeToolPayload<{ readonly decision: string; readonly clean: boolean; readonly findingCount: number }>
+    >(
+      'spi_invoke',
+      {
+        contract: 'dlp-sanitizer@0.1',
+        op: 'scan-payload',
+        provider: 'auto',
+        params: { text: 'Notify ops@example.com for staging check', payload: { owner: 'dev@example.org' }, failOnSeverity: 'high' },
+      },
+      ctx,
+    );
+    assert.equal(autoScanClean.invocation.ok, true);
+    assert.equal(autoScanClean.invocation.validation?.output?.ok, true);
+    assert.equal(autoScanClean.invocation.output?.decision, 'ask');
+    assert.equal(autoScanClean.invocation.output?.clean, false);
+    assert.ok((autoScanClean.invocation.output?.findingCount ?? 0) >= 2);
+
+    // 2) auto scan-payload short-circuits on deny and still produces valid DlpScanResult
+    const autoScanDeny = await callMcp<
+      InvokeToolPayload<{ readonly decision: string; readonly clean: boolean; readonly findingCount: number }>
+    >(
+      'spi_invoke',
+      {
+        contract: 'dlp-sanitizer@0.1',
+        op: 'scan-payload',
+        provider: 'auto',
+        params: { text: 'Leaked DEMO_ALPHA_123 for ops@example.com', failOnSeverity: 'high' },
+      },
+      ctx,
+    );
+    assert.equal(autoScanDeny.invocation.ok, true);
+    assert.equal(autoScanDeny.invocation.validation?.output?.ok, true);
+    assert.equal(autoScanDeny.invocation.output?.decision, 'deny');
+    assert.equal(autoScanDeny.invocation.output?.clean, false);
+    assert.ok((autoScanDeny.invocation.output?.findingCount ?? 0) >= 1);
+
+    // 3) auto redact-payload chains across both DLP stages and produces cumulative schema-valid DlpRedactResult
+    const autoRedact = await callMcp<
+      InvokeToolPayload<{
+        readonly clean: boolean;
+        readonly changed: boolean;
+        readonly redactedText?: string | null;
+        readonly redactedPayload?: Record<string, unknown> | null;
+        readonly findingCount: number;
+      }>
+    >(
+      'spi_invoke',
+      {
+        contract: 'dlp-sanitizer@0.1',
+        op: 'redact-payload',
+        provider: 'auto',
+        params: {
+          text: 'Notify ops@example.com with code DEMO_ALPHA_123',
+          payload: { contact: 'dev@example.org', code: 'DEMO_ALPHA_123' },
+          replacement: '[REDACTED]',
+        },
+      },
+      ctx,
+    );
+    assert.equal(autoRedact.invocation.ok, true);
+    assert.equal(autoRedact.invocation.validation?.output?.ok, true);
+    assert.equal(autoRedact.invocation.output?.changed, true);
+    assert.equal(autoRedact.invocation.output?.clean, false);
+    assert.ok((autoRedact.invocation.output?.findingCount ?? 0) >= 3);
+    assert.ok(autoRedact.invocation.output?.redactedText?.includes('[REDACTED_SECRET]'));
+    assert.ok(!autoRedact.invocation.output?.redactedText?.includes('DEMO_ALPHA_123'));
+    assert.ok(!autoRedact.invocation.output?.redactedText?.includes('ops@example.com'));
+    assert.equal(autoRedact.invocation.output?.redactedPayload?.code, '[REDACTED_SECRET]');
+    assert.equal(autoRedact.invocation.output?.redactedPayload?.contact, '[REDACTED]');
   } finally {
     await srv.close();
     fs.rmSync(tmp, { recursive: true, force: true });

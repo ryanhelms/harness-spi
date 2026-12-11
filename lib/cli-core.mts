@@ -71,6 +71,15 @@ import {
   type UnregisterProviderResult,
 } from './container.mts';
 import {
+  DLPDECISION_VALUES,
+  DLPSEVERITY_VALUES,
+  type DlpDecision,
+  type DlpFinding,
+  type DlpRedactResult,
+  type DlpScanResult,
+  type DlpSeverity,
+} from './generated-contracts.mts';
+import {
   createSpiEvent,
   dispatchContractEvent,
   listSubscriptions,
@@ -131,6 +140,7 @@ import type {
   HealthCheckResult,
   LockVerifyResult,
   PermissionCheckResult,
+  PipelineInvocationResult,
   ProviderDescriptor,
   SpiConfig,
   SpiError,
@@ -942,6 +952,98 @@ function diffOutputValues(baseline: unknown, candidate: unknown): OutputValueDif
   return { identical, added, removed, changed, matching };
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function normalizeDlpDecision(value: unknown): DlpDecision {
+  const normalized = typeof value === 'string' ? value.toLowerCase() : 'allow';
+  return (DLPDECISION_VALUES as readonly string[]).includes(normalized)
+    ? (normalized as DlpDecision)
+    : 'allow';
+}
+
+function normalizeDlpSeverity(value: unknown): DlpSeverity {
+  const normalized = typeof value === 'string' ? value.toLowerCase() : 'high';
+  return (DLPSEVERITY_VALUES as readonly string[]).includes(normalized)
+    ? (normalized as DlpSeverity)
+    : 'high';
+}
+
+function extractDlpFindings(stageResult: unknown): DlpFinding[] {
+  if (!isPlainRecord(stageResult) || !Array.isArray(stageResult.findings)) return [];
+  const findings: DlpFinding[] = [];
+  for (const entry of stageResult.findings) {
+    if (!isPlainRecord(entry)) continue;
+    const pathVal = typeof entry.path === 'string' || entry.path === null ? entry.path : undefined;
+    const previewVal = typeof entry.matchPreview === 'string' || entry.matchPreview === null ? entry.matchPreview : undefined;
+    const messageVal = typeof entry.message === 'string' || entry.message === null ? entry.message : undefined;
+    findings.push({
+      ruleId: typeof entry.ruleId === 'string' && entry.ruleId.length > 0 ? entry.ruleId : 'dlp.finding',
+      category: typeof entry.category === 'string' && entry.category.length > 0 ? entry.category : 'secret',
+      severity: normalizeDlpSeverity(entry.severity),
+      ...(pathVal !== undefined ? { path: pathVal } : {}),
+      ...(previewVal !== undefined ? { matchPreview: previewVal } : {}),
+      ...(messageVal !== undefined ? { message: messageVal } : {}),
+    });
+  }
+  return findings;
+}
+
+function synthesizeDlpScanResult(
+  out: PipelineInvocationResult<unknown>,
+  resolvedProvider: string,
+): DlpScanResult {
+  const findings: DlpFinding[] = [];
+  for (const stage of out.stages) {
+    if (stage.ok) findings.push(...extractDlpFindings(stage.result));
+  }
+  const verdict = isPlainRecord(out.verdict) ? out.verdict : null;
+  const decision = normalizeDlpDecision(verdict?.decision);
+  const reason = typeof verdict?.reason === 'string' ? verdict.reason : null;
+  const provider = typeof verdict?.provider === 'string' ? verdict.provider : resolvedProvider || null;
+  return {
+    decision,
+    clean: decision === 'allow' && findings.length === 0,
+    findings,
+    findingCount: findings.length,
+    reason,
+    provider,
+    ...(typeof verdict?.failClosed === 'boolean' ? { failClosed: verdict.failClosed } : {}),
+  };
+}
+
+function synthesizeDlpRedactResult(
+  out: PipelineInvocationResult<unknown>,
+  params: Record<string, unknown>,
+  resolvedProvider: string,
+): DlpRedactResult {
+  const findings: DlpFinding[] = [];
+  let changed = false;
+  let latestText: string | null | undefined =
+    typeof params.text === 'string' || params.text === null ? params.text : undefined;
+  let latestPayload: Record<string, unknown> | null | undefined =
+    isPlainRecord(params.payload) || params.payload === null ? params.payload : undefined;
+
+  for (const stage of out.stages) {
+    if (!stage.ok || !isPlainRecord(stage.result)) continue;
+    findings.push(...extractDlpFindings(stage.result));
+    if (stage.result.changed === true) changed = true;
+    if (typeof stage.result.redactedText === 'string') latestText = stage.result.redactedText;
+    if (isPlainRecord(stage.result.redactedPayload)) latestPayload = stage.result.redactedPayload;
+  }
+
+  return {
+    clean: findings.length === 0,
+    changed,
+    ...(latestText !== undefined ? { redactedText: latestText } : {}),
+    ...(latestPayload !== undefined ? { redactedPayload: latestPayload } : {}),
+    findings,
+    findingCount: findings.length,
+    provider: resolvedProvider || null,
+  };
+}
+
 export async function runCliAction<TAction extends CliActionName>(
   action: TAction,
   args?: CliActionArgs<TAction>,
@@ -1452,16 +1554,31 @@ export async function runCliAction(
           output = { results: out.results, errors: out.errors };
           rawResult = out as unknown as Record<string, unknown>;
         } else if (cardinality === 'pipeline') {
+          const isDlpContract = channel === 'dlp-sanitizer@0.1';
+          const defaultPolicy =
+            isDlpContract && op === 'redact-payload'
+              ? 'transform-chain'
+              : contractSpec?.pipelinePolicy || 'fail-fast-deny';
           const out = await container.invokePipeline(channel, op, params, {
-            policy: args.policy || contractSpec?.pipelinePolicy || 'fail-fast-deny',
+            policy: args.policy || defaultPolicy,
             failMode: (args.failMode || contractSpec?.failMode || 'fail-closed') as FailMode,
             contractRange,
           });
           execOk = out.ok;
-          resolvedProvider = out.provider || out.stages.map((s) => s.provider).join(' -> ') || 'pipeline';
+          resolvedProvider = out.disabled
+            ? 'disabled'
+            : out.provider || out.stages.map((s) => s.provider).join(' -> ') || 'pipeline';
           resolvedTransport = 'pipeline';
           resolvedTier = out.tier || 'auto-priority';
-          output = out.verdict ?? out.result ?? { stages: out.stages };
+          if (!execOk) {
+            output = null;
+          } else if (isDlpContract && op === 'redact-payload') {
+            output = synthesizeDlpRedactResult(out, params, resolvedProvider);
+          } else if (isDlpContract && op === 'scan-payload') {
+            output = synthesizeDlpScanResult(out, resolvedProvider);
+          } else {
+            output = out.verdict ?? out.result ?? { stages: out.stages };
+          }
           errorObj = out.error ?? null;
           rawResult = out as unknown as Record<string, unknown>;
         } else {
