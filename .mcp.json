@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "harness-spi": {
+      "command": "node",
+      "args": [
+        "-e",
+        "// Inline launcher resolving installed harness-spi plugin root across Claude Code, Codex, and Antigravity.\nconst fs = require('node:fs');\nconst path = require('node:path');\nconst os = require('node:os');\nconst { spawn } = require('node:child_process');\nfunction hasEntry(dir) { return Boolean(dir && path.isAbsolute(dir) && !dir.includes('${') && fs.existsSync(path.join(dir, 'scripts', 'harness-spi.mjs'))); }\nfunction newestInDir(base) { let e; try { e = fs.readdirSync(base, { withFileTypes: true }); } catch { return null; } for (const n of e.filter((x) => x.isDirectory()).map((x) => x.name).sort().reverse()) { const c = path.join(base, n); if (hasEntry(c)) return c; } return null; }\nfunction scanCache(cacheDir) { let ms; try { ms = fs.readdirSync(cacheDir, { withFileTypes: true }); } catch { return null; } for (const m of ms) { if (!m.isDirectory()) continue; const d = path.join(cacheDir, m.name, 'harness-spi'); if (hasEntry(d)) return d; const v = newestInDir(d); if (v) return v; } return null; }\nfunction resolveRoot(argRoot) { for (const c of [argRoot, process.env.HARNESS_SPI_PLUGIN_ROOT, process.env.CLAUDE_PLUGIN_ROOT, process.env.CODEX_PLUGIN_ROOT, process.env.ANTIGRAVITY_PLUGIN_ROOT, process.env.PLUGIN_ROOT]) { if (hasEntry(c)) return c; } for (const home of [process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), process.env.GEMINI_CONFIG_DIR || path.join(os.homedir(), '.gemini', 'config')]) { const d = path.join(home, 'plugins', 'harness-spi'); if (hasEntry(d)) return d; const cached = scanCache(path.join(home, 'plugins', 'cache')); if (cached) return cached; } return null; }\nconst root = resolveRoot(process.argv[1]);\nif (!root) { console.error('Could not locate harness-spi plugin. Set HARNESS_SPI_PLUGIN_ROOT.'); process.exit(1); }\nconst entry = path.join(root, 'scripts', 'harness-spi.mjs');\nif (process.platform !== 'win32' && typeof process.execve === 'function') { process.execve(process.execPath, [process.execPath, entry, 'mcp'], process.env); }\nconst child = spawn(process.execPath, [entry, 'mcp'], { stdio: 'inherit', windowsHide: true });\nchild.on('exit', (code) => { process.exitCode = code ?? 1; });\n",
+        "${CLAUDE_PLUGIN_ROOT}"
+      ]
+    }
+  }
+}

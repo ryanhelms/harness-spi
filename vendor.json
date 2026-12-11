@@ -1,0 +1,19 @@
+{
+  "name": "harness-spi",
+  "include": [
+    ".claude-plugin",
+    ".codex-plugin",
+    ".antigravity-plugin",
+    "plugin.json",
+    ".mcp.json",
+    "mcp_config.json",
+    "capabilities.json",
+    "assets/studio.html",
+    "lib",
+    "scripts",
+    "skills",
+    "LICENSE",
+    "README.md",
+    "package.json"
+  ]
+}

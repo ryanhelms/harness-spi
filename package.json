@@ -1,0 +1,35 @@
+{
+  "name": "harness-spi",
+  "version": "0.1.0",
+  "private": false,
+  "type": "module",
+  "description": "Open Service Provider Interface (SPI) & HTTP-discoverable IoC/DI framework, SDK, TCK, and MCP Apps Studio for AI coding harness plugins.",
+  "license": "MIT",
+  "author": "Ryan Helms",
+  "bin": {
+    "harness-spi": "./scripts/harness-spi.mjs"
+  },
+  "exports": {
+    ".": "./lib/container.mjs",
+    "./lite": "./lib/lite.mjs",
+    "./events": "./lib/events.mjs",
+    "./catalog": "./lib/catalog-client.mjs",
+    "./tck": "./lib/tck.mjs",
+    "./http": "./server/handler.mjs"
+  },
+  "scripts": {
+    "build:catalog": "node catalog/build-catalog.mjs",
+    "build:studio": "node studio/build-studio.mjs",
+    "build": "npm run build:catalog && npm run build:studio",
+    "serve": "node scripts/harness-spi.mjs serve",
+    "test": "node --test test/*.test.mjs",
+    "verify": "npm run build && npm test"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.0.0",
+    "esbuild": "^0.25.0"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "spiVersion": "0.1",
+  "contract": "harness-discovery@1",
+  "id": "example-static-inventory",
+  "name": "Example Static Harness Inventory",
+  "version": "1.0.0",
+  "enabled": true,
+  "priority": 150,
+  "features": ["detect", "resolve-homes"],
+  "transport": "static",
+  "static": {
+    "detect": {
+      "detectedIds": ["claude", "codex", "cursor"],
+      "harnesses": {
+        "claude": { "configDir": "~/.claude", "adapter": "claude" },
+        "codex": { "configDir": "~/.codex", "adapter": "codex" },
+        "cursor": { "configDir": "~/.cursor", "adapter": "cursor" }
+      }
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "spiVersion": "0.1",
+  "plugin": "harness-spi",
+  "version": "0.1.0",
+  "role": "sdk-tck-studio",
+  "accessStack": ["mcp", "cli", "http"],
+  "provides": [],
+  "consumes": []
+}
