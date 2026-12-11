@@ -549,10 +549,13 @@ export interface ConfiguredCatalogEntry {
   readonly priority?: number;
   readonly enabled?: boolean;
   readonly domains?: readonly string[];
+  readonly scopes?: readonly string[];
   readonly authTokenEnv?: string | null;
   readonly verifyIntegrity?: boolean;
   readonly cacheTtlSeconds?: number;
 }
+
+export type CatalogConfigEntry = ConfiguredCatalogEntry;
 
 export interface SpiConfig {
   readonly spiVersion: SpiVersion;
@@ -934,6 +937,7 @@ export interface ResolvedContractUri {
   readonly integrityUri: string | null;
   readonly authTokenEnv?: string | null;
   readonly verifyIntegrity?: boolean;
+  readonly candidateCatalogs?: readonly string[];
 }
 
 export interface FailedUriResolution {
@@ -943,3 +947,61 @@ export interface FailedUriResolution {
 }
 
 export type ContractUriResolution = ResolvedContractUri | FailedUriResolution;
+
+// --- Registry Providers & Workspace Lockfile Schemas ---
+
+export interface RegistryProviderEntry {
+  readonly id: string;
+  readonly providerId: string;
+  readonly contractId: string;
+  readonly contract?: string;
+  readonly contractVersion?: string | null;
+  readonly pluginName?: string | null;
+  readonly pluginVersion?: string | null;
+  readonly repositoryUrl?: string | null;
+  readonly marketplace?: string | null;
+  readonly tckPassed?: boolean;
+  readonly tckChecksPassed?: number;
+  readonly tckChecksTotal?: number;
+  readonly tckSha256?: string | null;
+  readonly publisherHandle?: string | null;
+  readonly trust?: string;
+  readonly summary?: string | null;
+  readonly catalogId?: string;
+  readonly source?: string;
+  readonly createdAt?: string;
+  readonly updatedAt?: string;
+}
+
+export interface RegistryLockEntry {
+  readonly contract: string;
+  readonly resolvedVersion: string | null;
+  readonly resolvedUri: string;
+  readonly contractSha256: string;
+  readonly tckUrl: string | null;
+  readonly tckSha256: string | null;
+}
+
+export interface RegistryLockfile {
+  readonly spiVersion: SpiVersion;
+  readonly generatedAt: string;
+  readonly contracts: Record<string, RegistryLockEntry>;
+}
+
+export interface LockVerifyMismatch {
+  readonly contract: string;
+  readonly artifact: 'contract' | 'tck';
+  readonly uri: string;
+  readonly expectedSha256: string;
+  readonly actualSha256: string | null;
+  readonly reason: string;
+}
+
+export interface LockVerifyResult {
+  readonly ok: boolean;
+  readonly lockfilePath: string;
+  readonly verified: readonly string[];
+  readonly mismatches: readonly LockVerifyMismatch[];
+  readonly missing: readonly string[];
+  readonly error?: string;
+}

@@ -1,29 +1,36 @@
 // Thin HTTP-first + Local Mirror + Multi-Catalog client with ETag revalidation, SHA-256 verification, and offline BM25 fallback.
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readSpiConfig } from './container.mts';
 import {
   DEFAULT_CATALOG_URL,
+  classifyContractNamespace,
   ensurePrivateDir,
+  isValidContractId,
   readJsonSafe,
   sha256Hex,
   spiCacheDir,
+  spiLocalContractsDir,
   writeJsonAtomic,
 } from './paths.mts';
 import {
   buildConstructionBundle,
   filterBaseObjectLang,
+  mergeSearchResults,
   projectFields,
   searchCatalogIndex,
+  tokenizeQuery,
   type BaseObjectArtifact,
   type ConstructionBundleResult,
   type ConstructionBundleSuccess,
   type SearchCatalogResult,
   type SearchIndex,
+  type SearchIndexDocument,
   type SearchQueryParams,
 } from './search-engine.mts';
-import type { CatalogMode } from './types.mts';
+import { compareSemver, isValidSemver } from './semver.mts';
+import type { CatalogMode, ContractSpecification, RegistryProviderEntry } from './types.mts';
 import {
   ContractUriResolver,
   type FetchContractResult,
@@ -36,6 +43,8 @@ export interface ResolvedCatalogEntry {
   readonly source: string;
   readonly localDir?: string | null;
   readonly priority: number;
+  readonly scopes?: readonly string[];
+  readonly domains?: readonly string[];
   readonly authTokenEnv?: string | null;
   readonly verifyIntegrity: boolean;
   readonly cacheTtlSeconds?: number;
@@ -139,6 +148,15 @@ export interface CatalogSearchResult extends SearchCatalogResult {
   readonly source?: string;
   readonly catalogId?: string;
 }
+
+export interface CatalogProvidersSuccess {
+  readonly ok: true;
+  readonly count: number;
+  readonly items: readonly RegistryProviderEntry[];
+  readonly meta: CatalogFetchMeta;
+}
+
+export type CatalogProvidersResult = CatalogProvidersSuccess | CatalogFetchFailure;
 
 export interface CatalogIndexSectionSuccess {
   readonly ok: true;
@@ -247,6 +265,8 @@ export function resolveConfiguredCatalogs({ env = process.env }: { readonly env?
       source: c.source,
       localDir: c.source.startsWith('file://') ? path.dirname(path.dirname(fileURLToPath(c.source))) : null,
       priority: Number(c.priority ?? 100),
+      ...(Array.isArray(c.scopes) && c.scopes.length > 0 ? { scopes: c.scopes.map(String) } : {}),
+      ...(Array.isArray(c.domains) && c.domains.length > 0 ? { domains: c.domains.map(String) } : {}),
       authTokenEnv: c.authTokenEnv || null,
       verifyIntegrity: c.verifyIntegrity !== false,
       cacheTtlSeconds: Number(c.cacheTtlSeconds ?? 3600),
@@ -300,6 +320,156 @@ interface RawFetchErr {
 
 type RawFetchOutcome = RawFetchOk | RawFetchErr;
 
+function collectLocalContractSearchDocs(env: NodeJS.ProcessEnv, cwd: string): SearchIndexDocument[] {
+  const roots = [
+    path.join(path.resolve(cwd), '.harness-spi', 'contracts'),
+    spiLocalContractsDir(env),
+  ];
+  const byId = new Map<string, SearchIndexDocument>();
+  for (const root of roots) {
+    if (!fs.existsSync(root)) continue;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(root, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (!ent.isDirectory()) continue;
+      const slugDir = path.join(root, ent.name);
+      let contractFile = path.join(slugDir, 'contract.json');
+      if (!fs.existsSync(contractFile)) {
+        try {
+          const vers = fs
+            .readdirSync(slugDir, { withFileTypes: true })
+            .filter((d) => d.isDirectory() && isValidSemver(d.name))
+            .map((d) => d.name)
+            .sort((a, b) => compareSemver(b, a));
+          if (vers[0]) {
+            contractFile = path.join(slugDir, vers[0], 'contract.json');
+          }
+        } catch {
+          continue;
+        }
+      }
+      const contract = readJsonSafe<ContractSpecification | null>(contractFile, null);
+      if (!contract || !isValidContractId(contract.id) || byId.has(contract.id)) continue;
+      const ns = classifyContractNamespace(contract.id);
+      const transports = Array.isArray(contract.supportedTransports) ? contract.supportedTransports : [];
+      const features = [
+        ...(Array.isArray(contract.features?.required) ? contract.features.required : []),
+        ...(Array.isArray(contract.features?.optional) ? contract.features.optional : []),
+      ];
+      const tags = Array.isArray(contract.tags) ? contract.tags : [];
+      const text = [
+        contract.id,
+        contract.name,
+        contract.cardinality,
+        contract.failMode,
+        contract.summary,
+        ...tags,
+        ...(Array.isArray(contract.synonyms) ? contract.synonyms : []),
+        ...Object.keys(contract.operations || {}),
+        ...features,
+        ...transports,
+      ].join(' ');
+      const tokens = tokenizeQuery(text);
+      byId.set(contract.id, {
+        chunkId: `contract:${contract.id}`,
+        kind: 'contract',
+        id: contract.id,
+        title: `${contract.name || contract.id} (${contract.id})`,
+        url: pathToFileURL(contractFile).toString(),
+        summary: contract.summary || '',
+        estimatedTokens: Math.max(1, Math.ceil(JSON.stringify(contract).length / 4)),
+        trust: 'local',
+        status: contract.status || 'draft',
+        namespace: ns.tier,
+        sourceDomain: null,
+        facets: {
+          kind: 'contract',
+          cardinality: contract.cardinality,
+          failMode: contract.failMode,
+          trust: 'local',
+          status: contract.status || 'draft',
+          namespace: ns.tier,
+          transports,
+          features,
+          tags,
+        },
+        tokens,
+      });
+    }
+  }
+  return [...byId.values()];
+}
+
+function normalizeProviderEntry(raw: Record<string, unknown>, catalogId: string): RegistryProviderEntry | null {
+  const providerId = String(raw.providerId ?? raw.provider_id ?? raw.id ?? '').trim();
+  const contractId = String(raw.contractId ?? raw.contract_id ?? raw.contract ?? '').trim();
+  if (!providerId || !contractId) return null;
+  return {
+    id: String(raw.id ?? `${providerId}:${contractId}`),
+    providerId,
+    contractId,
+    contract: contractId,
+    contractVersion:
+      raw.contractVersion != null
+        ? String(raw.contractVersion)
+        : raw.contract_version != null
+          ? String(raw.contract_version)
+          : null,
+    pluginName:
+      raw.pluginName != null ? String(raw.pluginName) : raw.plugin_name != null ? String(raw.plugin_name) : null,
+    pluginVersion:
+      raw.pluginVersion != null
+        ? String(raw.pluginVersion)
+        : raw.plugin_version != null
+          ? String(raw.plugin_version)
+          : null,
+    repositoryUrl:
+      raw.repositoryUrl != null
+        ? String(raw.repositoryUrl)
+        : raw.repository_url != null
+          ? String(raw.repository_url)
+          : null,
+    marketplace: raw.marketplace != null ? String(raw.marketplace) : null,
+    tckPassed:
+      raw.tckPassed !== undefined
+        ? Boolean(raw.tckPassed)
+        : raw.tck_passed !== undefined
+          ? Boolean(raw.tck_passed)
+          : undefined,
+    tckChecksPassed:
+      raw.tckChecksPassed !== undefined
+        ? Number(raw.tckChecksPassed)
+        : raw.tck_checks_passed !== undefined
+          ? Number(raw.tck_checks_passed)
+          : undefined,
+    tckChecksTotal:
+      raw.tckChecksTotal !== undefined
+        ? Number(raw.tckChecksTotal)
+        : raw.tck_checks_total !== undefined
+          ? Number(raw.tck_checks_total)
+          : undefined,
+    tckSha256:
+      raw.tckSha256 != null ? String(raw.tckSha256) : raw.tck_sha256 != null ? String(raw.tck_sha256) : null,
+    publisherHandle:
+      raw.publisherHandle != null
+        ? String(raw.publisherHandle)
+        : raw.publisher_handle != null
+          ? String(raw.publisher_handle)
+          : null,
+    trust: raw.trust != null ? String(raw.trust) : undefined,
+    summary: raw.summary != null ? String(raw.summary) : null,
+    catalogId,
+    createdAt:
+      raw.createdAt != null ? String(raw.createdAt) : raw.created_at != null ? String(raw.created_at) : undefined,
+    updatedAt:
+      raw.updatedAt != null ? String(raw.updatedAt) : raw.updated_at != null ? String(raw.updated_at) : undefined,
+  };
+}
+
 /**
  * Strongly-typed HTTP-first + local mirror + ETag/SHA-256 cached catalog client.
  * All contract, TCK, and versions lookups delegate strictly through `ContractUriResolver`.
@@ -309,17 +479,20 @@ export class SpiCatalogClient {
   readonly catalogs: readonly ResolvedCatalogEntry[];
   readonly uriResolver: ContractUriResolver;
   private readonly env: NodeJS.ProcessEnv;
+  private readonly cwd: string;
   private readonly integrityCache = new Map<string, Record<string, string>>();
 
   constructor({
     env = process.env,
     uriResolver,
-  }: { readonly env?: NodeJS.ProcessEnv; readonly uriResolver?: ContractUriResolver } = {}) {
+    cwd = process.cwd(),
+  }: { readonly env?: NodeJS.ProcessEnv; readonly uriResolver?: ContractUriResolver; readonly cwd?: string } = {}) {
     this.env = env;
+    this.cwd = cwd;
     const resolved = resolveConfiguredCatalogs({ env });
     this.mode = resolved.mode;
     this.catalogs = resolved.catalogs;
-    this.uriResolver = uriResolver ?? new ContractUriResolver({ env });
+    this.uriResolver = uriResolver ?? new ContractUriResolver({ env, cwd });
   }
 
   private baseOriginFromDiscoverySource(source: string): string {
@@ -547,31 +720,204 @@ export class SpiCatalogClient {
   }
 
   async searchFramework(params: SearchQueryParams = {}): Promise<CatalogSearchResult> {
-    const primary = this.catalogs[0];
-    if (primary && !primary.source.startsWith('file://') && this.mode !== 'local-only') {
-      const httpSearch = await this.fetchResourceRaw(primary, '/v0.1/search', {
-        query: {
-          q: params.q || '',
-          kind: params.kind,
-          cardinality: params.cardinality,
-          transport: params.transport,
-          lang: params.lang,
-          feature: params.feature,
-          tag: params.tag,
-          maxTokens: params.maxTokens,
-          limit: params.limit,
-        },
-        skipIntegrityCheck: true,
-      });
-      if (httpSearch.ok) {
-        return { ...(JSON.parse(httpSearch.raw) as SearchCatalogResult), source: 'http-search', catalogId: primary.id };
+    const localDocs = collectLocalContractSearchDocs(this.env, this.cwd);
+    const hasLocalDocs = localDocs.length > 0;
+    const hasMultipleSources = this.catalogs.length > 1 || hasLocalDocs;
+    const startOffset = Math.max(0, Math.floor(Number(params.offset) || 0));
+    const maxLimit = Math.max(1, Math.min(50, Number(params.limit) || 10));
+    const perSourceLimit = hasMultipleSources ? Math.min(50, startOffset + maxLimit) : maxLimit;
+
+    const okBatches: SearchCatalogResult[] = [];
+    const errBatches: SearchCatalogResult[] = [];
+    const okCatalogIds: string[] = [];
+    let usedHttpSearch = false;
+    let usedCacheBm25 = false;
+
+    for (const cat of this.catalogs) {
+      if (!cat.source.startsWith('file://') && this.mode !== 'local-only') {
+        const httpSearch = await this.fetchResourceRaw(cat, '/v0.1/search', {
+          query: {
+            q: params.q || '',
+            kind: params.kind,
+            cardinality: params.cardinality,
+            transport: params.transport,
+            lang: params.lang,
+            feature: params.feature,
+            tag: params.tag,
+            trust: params.trust,
+            status: params.status,
+            namespace: params.namespace,
+            sourceDomain: params.sourceDomain,
+            offset: hasMultipleSources ? 0 : params.offset,
+            maxTokens: hasMultipleSources ? undefined : params.maxTokens,
+            limit: perSourceLimit,
+          },
+          skipIntegrityCheck: true,
+        });
+        if (httpSearch.ok) {
+          try {
+            const parsed = JSON.parse(httpSearch.raw) as SearchCatalogResult;
+            if (parsed && parsed.ok && Array.isArray(parsed.results)) {
+              const tagged: SearchCatalogResult = {
+                ...parsed,
+                results: parsed.results.map((r) => ({ ...r, catalogId: r.catalogId ?? cat.id })),
+              };
+              okBatches.push(tagged);
+              okCatalogIds.push(cat.id);
+              usedHttpSearch = true;
+              continue;
+            }
+          } catch {
+            // fall through to /v0.1/search-index.json
+          }
+        }
+      }
+
+      const idxRes = await this.fetchResourceRaw(cat, '/v0.1/search-index.json');
+      if (idxRes.ok) {
+        try {
+          const idxData = JSON.parse(idxRes.raw) as SearchIndex;
+          const out = searchCatalogIndex(idxData, {
+            ...params,
+            offset: hasMultipleSources ? 0 : params.offset,
+            limit: perSourceLimit,
+            maxTokens: hasMultipleSources ? null : params.maxTokens,
+          });
+          if (out.ok) {
+            const tagged: SearchCatalogResult = {
+              ...out,
+              results: out.results.map((r) => ({ ...r, catalogId: cat.id })),
+            };
+            okBatches.push(tagged);
+            okCatalogIds.push(cat.id);
+            if (idxRes.fromCache) usedCacheBm25 = true;
+            continue;
+          }
+          errBatches.push(out);
+        } catch (err) {
+          errBatches.push({
+            ok: false,
+            error: `Invalid search index JSON from ${cat.id}: ${err instanceof Error ? err.message : String(err)}`,
+            results: [],
+          });
+        }
+      } else {
+        if (idxRes.code === 'INTEGRITY_MISMATCH') {
+          return { ok: false, error: idxRes.error, results: [] };
+        }
+        errBatches.push({ ok: false, error: idxRes.error, results: [] });
       }
     }
 
-    const idxRes = await this.fetchJsonAcrossCatalogs<SearchIndex>('/v0.1/search-index.json');
-    if (!idxRes.ok) return { ok: false, error: idxRes.error, results: [] };
-    const out = searchCatalogIndex(idxRes.data, params);
-    return { ...out, source: idxRes.meta.fromCache ? 'cache-bm25' : 'local-bm25', catalogId: idxRes.meta.catalogId };
+    if (hasLocalDocs) {
+      const localAvgDocLen =
+        localDocs.reduce((sum, d) => sum + (d.tokens?.length || 0), 0) / Math.max(1, localDocs.length);
+      const localDocFreq: Record<string, number> = {};
+      for (const doc of localDocs) {
+        for (const tok of new Set(doc.tokens || [])) {
+          localDocFreq[tok] = (localDocFreq[tok] || 0) + 1;
+        }
+      }
+      const localBatch = searchCatalogIndex(
+        { docCount: localDocs.length, avgDocLen: localAvgDocLen, docFreq: localDocFreq, documents: localDocs },
+        { ...params, offset: 0, limit: 50, maxTokens: null },
+      );
+      if (localBatch.ok) {
+        okBatches.push({
+          ...localBatch,
+          results: localBatch.results.map((r) => ({ ...r, catalogId: 'local' })),
+        });
+      }
+    }
+
+    if (okBatches.length === 0) {
+      return mergeSearchResults(errBatches, params);
+    }
+
+    const singleServerPaginated =
+      !hasMultipleSources &&
+      usedHttpSearch &&
+      okBatches.length === 1 &&
+      okBatches[0]!.filters?.offset !== undefined &&
+      okBatches[0]!.filters?.offset !== null;
+
+    const merged = mergeSearchResults(okBatches, singleServerPaginated ? { ...params, offset: 0 } : params);
+    const preserved = singleServerPaginated
+      ? {
+          ...merged,
+          filters: okBatches[0]!.filters ?? merged.filters,
+          totalMatches: okBatches[0]!.totalMatches ?? merged.totalMatches,
+          hasMore: okBatches[0]!.hasMore ?? merged.hasMore,
+          nextOffset: okBatches[0]!.nextOffset ?? merged.nextOffset,
+        }
+      : merged;
+
+    return {
+      ...preserved,
+      source: usedHttpSearch ? 'http-search' : usedCacheBm25 ? 'cache-bm25' : 'local-bm25',
+      catalogId: okCatalogIds.length === 1 ? okCatalogIds[0] : this.catalogs[0]?.id,
+    };
+  }
+
+  async listProviders(
+    opts: { readonly contract?: string; readonly trust?: string } = {},
+  ): Promise<CatalogProvidersResult> {
+    const deduped = new Map<string, RegistryProviderEntry>();
+    const errors: CatalogFetchErrorItem[] = [];
+    let firstMeta: CatalogFetchMeta | null = null;
+    let anySuccess = false;
+
+    for (const cat of this.catalogs) {
+      const res = await this.fetchResourceRaw(cat, '/v0.1/providers/index.json');
+      if (!res.ok) {
+        if (res.code === 'INTEGRITY_MISMATCH') {
+          return { ok: false, code: 'INTEGRITY_MISMATCH', error: res.error, catalogId: cat.id };
+        }
+        errors.push({ catalogId: cat.id, error: res.error });
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(res.raw) as { items?: readonly Record<string, unknown>[] };
+        const rawItems = Array.isArray(parsed?.items) ? parsed.items : [];
+        anySuccess = true;
+        firstMeta ??= {
+          catalogId: cat.id,
+          source: res.source,
+          fromCache: res.fromCache,
+          revalidated304: Boolean(res.revalidated304),
+          offlineFallback: Boolean(res.offlineFallback),
+        };
+        for (const rawItem of rawItems) {
+          const entry = normalizeProviderEntry(rawItem, cat.id);
+          if (!entry) continue;
+          if (opts.contract && entry.contractId !== opts.contract) continue;
+          if (opts.trust && entry.trust !== opts.trust) continue;
+          const key = `${entry.providerId}:${entry.contractId}:${entry.contractVersion || ''}`;
+          if (!deduped.has(key)) deduped.set(key, entry);
+        }
+      } catch (err) {
+        errors.push({
+          catalogId: cat.id,
+          error: `Invalid JSON in /v0.1/providers/index.json: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+    }
+
+    if (!anySuccess) {
+      return {
+        ok: false,
+        error: errors[0]?.error || 'Failed to fetch /v0.1/providers/index.json',
+        errors,
+      };
+    }
+
+    const items = [...deduped.values()];
+    return {
+      ok: true,
+      count: items.length,
+      items,
+      meta: firstMeta!,
+    };
   }
 
   async getContractVersions(contractId: string, { cwd = process.cwd() }: { readonly cwd?: string } = {}): Promise<FetchVersionsResult> {
@@ -733,6 +1079,8 @@ export class SpiCatalogClient {
   }
 }
 
-export function createCatalogClient(opts: { readonly env?: NodeJS.ProcessEnv; readonly uriResolver?: ContractUriResolver } = {}): SpiCatalogClient {
+export function createCatalogClient(
+  opts: { readonly env?: NodeJS.ProcessEnv; readonly uriResolver?: ContractUriResolver; readonly cwd?: string } = {},
+): SpiCatalogClient {
   return new SpiCatalogClient(opts);
 }
