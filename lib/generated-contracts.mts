@@ -8,11 +8,11 @@ import type { SpiContractDef, SpiOperationDef } from './types.mts';
 export interface HarnessInfo {
   readonly id?: string;
   /** Absolute or tilde-expanded configuration directory path. */
-  readonly configDir?: string;
+  readonly configDir?: string | null;
   /** Generic harness adapter identifier (preferred over deprecated rulebookAdapter). */
-  readonly adapter?: string;
+  readonly adapter?: string | null;
   /** Optional provider or harness-specific metadata map. */
-  readonly metadata?: Record<string, unknown>;
+  readonly metadata?: Record<string, unknown> | null;
   /** @deprecated DEPRECATED: Consumer-specific adapter name; use generic "adapter" and "metadata" instead. Retained for backward compatibility. */
   readonly rulebookAdapter?: string | null;
   readonly binaryVersion?: string | null;
@@ -173,9 +173,9 @@ export interface HarnessDefinition {
   readonly projectMarkers?: string[];
   readonly capabilities?: Record<string, unknown>;
   /** Generic harness adapter identifier (preferred over deprecated rulebookAdapter). */
-  readonly adapter?: string;
+  readonly adapter?: string | null;
   /** Optional harness-specific metadata map. */
-  readonly metadata?: Record<string, unknown>;
+  readonly metadata?: Record<string, unknown> | null;
   /** @deprecated DEPRECATED: Consumer-specific adapter name; use generic "adapter" and "metadata" instead. Retained for backward compatibility. */
   readonly rulebookAdapter?: string | null;
   readonly [key: string]: unknown;

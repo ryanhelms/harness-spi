@@ -1,7 +1,7 @@
 {
   "name": "harness-spi",
   "displayName": "Harness SPI",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "headline": "Open Service Provider Interface & HTTP-discoverable IoC framework for AI coding harnesses",
   "summary": "Vendor-neutral Plugin-to-Plugin IoC / DI, Extension Points, Pipelines, IPC, and Typed Events specification powered by an AI-optimized Cloudflare edge registry (D1 FTS5 + R2 + Vectorize v2), thin SDK + TCK plugin (MCP -> CLI -> HTTP), and interactive SEP-1865 MCP Apps Studio.",
   "marketplace": "ryanhelms/marketplace",
@@ -65,6 +65,11 @@
     }
   ],
   "releases": [
+    {
+      "version": "0.7.1",
+      "date": "2026-12-11",
+      "summary": "Fixed HarnessInfo (harness-discovery@1) and HarnessDefinition (harness-catalog@1) nullable schema mismatch so configDir, adapter, and metadata accept both typed values and explicit null in models and inline operation schemas; added contract-drift and nullable output validation regression tests."
+    },
     {
       "version": "0.7.0",
       "date": "2026-12-11",

@@ -9,7 +9,7 @@ import { TCK_SUITES } from '../catalog/src/tck.mts';
 import { ExecProviderBase, type SpiOperationHandlers } from '../lib/client.mts';
 import { registerProvider } from '../lib/container.mts';
 import { lintContract } from '../lib/contracts-lifecycle.mts';
-import { runTckVerification } from '../lib/tck.mts';
+import { runTckVerification, validateOutputSchema } from '../lib/tck.mts';
 import type { AgentMessagingV1, ContractOperationSpec, ExecTransportConfig } from '../lib/types.mts';
 import { SpiValidator } from '../lib/validators.mts';
 import { startCatalogServer } from '../server/node-server.mts';
@@ -246,6 +246,192 @@ switch (req.op) {
       signature: 'sha256=abc',
     });
     assert.equal(verifyOut.valid, true);
+  } finally {
+    await srv.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Regression: HarnessInfo & HarnessDefinition inline operation schemas match models with zero drift', () => {
+  const discovery = CONTRACTS.find((c) => c.id === 'harness-discovery@1');
+  assert.ok(discovery);
+  const modelHarnessInfo = discovery.models?.HarnessInfo;
+  assert.ok(modelHarnessInfo?.properties);
+  const inlineHarnessInfoProps = (
+    discovery.operations.detect?.outputSchema as {
+      properties?: {
+        harnesses?: {
+          additionalProperties?: {
+            properties?: Record<string, unknown>;
+          };
+        };
+      };
+    }
+  )?.properties?.harnesses?.additionalProperties?.properties;
+  assert.ok(inlineHarnessInfoProps);
+
+  assert.deepEqual(inlineHarnessInfoProps, modelHarnessInfo.properties);
+  for (const [key, propSchema] of Object.entries(inlineHarnessInfoProps)) {
+    assert.deepEqual(propSchema, modelHarnessInfo.properties[key], `HarnessInfo.${key} drifted from models`);
+  }
+
+  const catalog = CONTRACTS.find((c) => c.id === 'harness-catalog@1');
+  assert.ok(catalog);
+  const modelHarnessDef = catalog.models?.HarnessDefinition;
+  assert.ok(modelHarnessDef?.properties);
+  const inlineHarnessDefProps = (
+    catalog.operations['list-definitions']?.outputSchema as {
+      properties?: {
+        definitions?: {
+          items?: {
+            properties?: Record<string, unknown>;
+          };
+        };
+      };
+    }
+  )?.properties?.definitions?.items?.properties;
+  assert.ok(inlineHarnessDefProps);
+
+  assert.deepEqual(inlineHarnessDefProps, modelHarnessDef.properties);
+  for (const [key, propSchema] of Object.entries(inlineHarnessDefProps)) {
+    assert.deepEqual(propSchema, modelHarnessDef.properties[key], `HarnessDefinition.${key} drifted from models`);
+  }
+});
+
+test('Regression: validateOutputSchema & SpiTckRunner accept nullable adapter/metadata/configDir/version/binaryVersion and reject wrong types', async () => {
+  const discovery = CONTRACTS.find((c) => c.id === 'harness-discovery@1');
+  assert.ok(discovery);
+  const detectSchema = discovery.operations.detect?.outputSchema;
+  assert.ok(detectSchema);
+
+  const realisticDetectPayload = {
+    detectedIds: ['claude', 'unknown-cli'],
+    harnesses: {
+      claude: {
+        id: 'claude',
+        configDir: '~/.claude',
+        adapter: 'claude',
+        metadata: { source: 'cli', tier: 'user' },
+        rulebookAdapter: 'claude',
+        binaryVersion: '1.0.12',
+        version: '1.0.12',
+        detected: true,
+      },
+      'unknown-cli': {
+        id: 'unknown-cli',
+        configDir: null,
+        adapter: null,
+        metadata: null,
+        rulebookAdapter: null,
+        binaryVersion: null,
+        version: null,
+        detected: false,
+      },
+    },
+    updatedAt: null,
+  };
+
+  assert.deepEqual(
+    validateOutputSchema(realisticDetectPayload, detectSchema, {
+      models: discovery.models,
+      path: 'detect',
+    }),
+    [],
+  );
+
+  const badDetectPayload = {
+    detectedIds: ['claude'],
+    harnesses: {
+      claude: {
+        configDir: '~/.claude',
+        adapter: 123,
+      },
+    },
+  };
+  const detectErrs = validateOutputSchema(badDetectPayload, detectSchema, {
+    models: discovery.models,
+    path: 'detect',
+  });
+  assert.ok(detectErrs.some((e) => e.includes('harnesses.claude.adapter')));
+
+  const catalog = CONTRACTS.find((c) => c.id === 'harness-catalog@1');
+  assert.ok(catalog);
+  const listDefsSchema = catalog.operations['list-definitions']?.outputSchema;
+  assert.ok(listDefsSchema);
+  assert.deepEqual(
+    validateOutputSchema(
+      {
+        definitions: [
+          { id: 'populated', name: 'Populated', adapter: 'custom', metadata: { vendor: 'acme' } },
+          { id: 'nullable', name: 'Nullable', adapter: null, metadata: null, rulebookAdapter: null },
+        ],
+      },
+      listDefsSchema,
+      { models: catalog.models, path: 'list-definitions' },
+    ),
+    [],
+  );
+  const badDefErrs = validateOutputSchema(
+    {
+      definitions: [{ id: 'bad', name: 'Bad', adapter: 123, metadata: 'not-an-object' }],
+    },
+    listDefsSchema,
+    { models: catalog.models, path: 'list-definitions' },
+  );
+  assert.ok(badDefErrs.some((e) => e.includes('definitions[0].adapter')));
+  assert.ok(badDefErrs.some((e) => e.includes('definitions[0].metadata')));
+
+  // End-to-end SpiTckRunner check against a provider returning explicit nulls on detect
+  const { dir, env } = makeTempEnv();
+  const catalogDir = path.join(dir, 'catalog');
+  buildCatalog(catalogDir);
+  const srv = await startCatalogServer({ catalogDir, host: '127.0.0.1', port: 0 });
+  const httpEnv: NodeJS.ProcessEnv = { ...env, HARNESS_SPI_CATALOG_URL: srv.wellKnownUrl };
+
+  try {
+    registerProvider(
+      {
+        contract: 'harness-discovery@1',
+        contractVersion: '1.0.0',
+        id: 'nullable-discovery',
+        features: ['detect', 'resolve-homes'],
+        transport: 'static',
+        static: {
+          detect: realisticDetectPayload,
+          'resolve-homes': { homes: { claude: '~/.claude' }, updatedAt: null },
+        },
+      },
+      { env: httpEnv },
+    );
+    const tckRes = await runTckVerification({
+      contractId: 'harness-discovery@1',
+      providerId: 'nullable-discovery',
+      env: httpEnv,
+      workspaceRoot: dir,
+    });
+    assert.equal(tckRes.ok, true, JSON.stringify(tckRes.checks));
+
+    registerProvider(
+      {
+        contract: 'harness-discovery@1',
+        contractVersion: '1.0.0',
+        id: 'invalid-adapter-discovery',
+        features: ['detect', 'resolve-homes'],
+        transport: 'static',
+        static: {
+          detect: badDetectPayload,
+          'resolve-homes': { homes: { claude: '~/.claude' }, updatedAt: null },
+        },
+      },
+      { env: httpEnv },
+    );
+    const badTckRes = await runTckVerification({
+      contractId: 'harness-discovery@1',
+      providerId: 'invalid-adapter-discovery',
+      env: httpEnv,
+      workspaceRoot: dir,
+    });
+    assert.equal(badTckRes.ok, false);
   } finally {
     await srv.close();
     fs.rmSync(dir, { recursive: true, force: true });

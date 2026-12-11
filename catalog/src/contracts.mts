@@ -27,13 +27,16 @@ export const CONTRACTS: readonly ContractSpecification[] = [
         additionalProperties: true,
         properties: {
           id: { type: 'string' },
-          configDir: { type: 'string', description: 'Absolute or tilde-expanded configuration directory path.' },
+          configDir: {
+            type: ['string', 'null'],
+            description: 'Absolute or tilde-expanded configuration directory path.',
+          },
           adapter: {
-            type: 'string',
+            type: ['string', 'null'],
             description: 'Generic harness adapter identifier (preferred over deprecated rulebookAdapter).',
           },
           metadata: {
-            type: 'object',
+            type: ['object', 'null'],
             description: 'Optional provider or harness-specific metadata map.',
           },
           rulebookAdapter: {
@@ -77,13 +80,17 @@ export const CONTRACTS: readonly ContractSpecification[] = [
                 type: 'object',
                 additionalProperties: true,
                 properties: {
-                  configDir: { type: 'string', description: 'Absolute or tilde-expanded configuration directory path.' },
+                  id: { type: 'string' },
+                  configDir: {
+                    type: ['string', 'null'],
+                    description: 'Absolute or tilde-expanded configuration directory path.',
+                  },
                   adapter: {
-                    type: 'string',
+                    type: ['string', 'null'],
                     description: 'Generic harness adapter identifier (preferred over deprecated rulebookAdapter).',
                   },
                   metadata: {
-                    type: 'object',
+                    type: ['object', 'null'],
                     description: 'Optional provider or harness-specific metadata map.',
                   },
                   rulebookAdapter: {
@@ -93,6 +100,8 @@ export const CONTRACTS: readonly ContractSpecification[] = [
                       'DEPRECATED: Consumer-specific adapter name; use generic "adapter" and "metadata" instead. Retained for backward compatibility.',
                   },
                   binaryVersion: { type: ['string', 'null'] },
+                  version: { type: ['string', 'null'] },
+                  detected: { type: 'boolean' },
                 },
               },
             },
@@ -414,11 +423,11 @@ export const CONTRACTS: readonly ContractSpecification[] = [
           projectMarkers: { type: 'array', items: { type: 'string' } },
           capabilities: { type: 'object' },
           adapter: {
-            type: 'string',
+            type: ['string', 'null'],
             description: 'Generic harness adapter identifier (preferred over deprecated rulebookAdapter).',
           },
           metadata: {
-            type: 'object',
+            type: ['object', 'null'],
             description: 'Optional harness-specific metadata map.',
           },
           rulebookAdapter: {
@@ -459,11 +468,11 @@ export const CONTRACTS: readonly ContractSpecification[] = [
                   projectMarkers: { type: 'array', items: { type: 'string' } },
                   capabilities: { type: 'object' },
                   adapter: {
-                    type: 'string',
+                    type: ['string', 'null'],
                     description: 'Generic harness adapter identifier (preferred over deprecated rulebookAdapter).',
                   },
                   metadata: {
-                    type: 'object',
+                    type: ['object', 'null'],
                     description: 'Optional harness-specific metadata map.',
                   },
                   rulebookAdapter: {
