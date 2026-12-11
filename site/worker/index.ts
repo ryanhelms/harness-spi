@@ -16,6 +16,7 @@ import {
   type FederationDomainRecord,
 } from './federation';
 import { handleLifecycleRoute } from './lifecycle';
+import { ensureEcosystemSchema } from './schema';
 import { safeFetchText } from './ssrf';
 import { lintContractServer, checkBreakingChangesDeep, selectLatestFloatingVersion, MAX_CONTRACT_BYTES } from './validation';
 import {
@@ -566,6 +567,7 @@ function formatSearchHit(r: CatalogItemRow, score: number) {
 }
 
 async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promise<Response> {
+  await ensureEcosystemSchema(env);
   const pathname = url.pathname;
 
   // 0a. Publisher Auth, OIDC Registration, Domain Challenges & Token Management (/api/v0.1/auth/*)
@@ -1380,6 +1382,7 @@ export default {
   async scheduled(_controller: ScheduledController, env: WorkerEnv, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(
       (async () => {
+        await ensureEcosystemSchema(env);
         const rows = await env.DB.prepare("SELECT * FROM federated_domains WHERE status = 'active'")
           .all<FederationDomainRecord>();
         const deps = makeFederationDeps();
