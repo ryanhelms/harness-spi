@@ -93,6 +93,9 @@ Usage:
   harness-spi federate register <https://domain/.well-known/harness-spi.json> [--registry <url>] [--json]
   harness-spi feed [--registry <url>] [--json]
   harness-spi construct plan --contract <id|uri> [--version <semver>] [--role provider|consumer|extension-contributor|pipeline-guard] [--plugin-name ...] [--provider-id ...] [--lang esm|ts|python|go|bash] [--transport static|state|exec|ipc|hybrid] [--features a,b] [--json]
+  harness-spi codegen <contract-id|uri> [--lang ts|py|go|bridge] [--out <dir>] [--version <semver>] [--range <range>] [--package-name <name>] [--provider-id <id>] [--plugin-name <name>] [--transport exec|static|state|ipc|hybrid] [--no-spi] [--json]
+  harness-spi codegen add-target <lang> [--out <dir>] [--json]
+  harness-spi codegen verify-target <lang> [--out <dir>] [--json]
   harness-spi providers list [--contract <id>] [--workspace <dir>] [--json]
   harness-spi providers register --file <descriptor.json> [--json]
   harness-spi providers unregister <contract-id> <provider-id> [--json]
@@ -390,6 +393,29 @@ async function main(): Promise<void> {
     res = await runCliAction('config.mode', { mode: arg1 || flagStr(flags, 'mode') });
   } else if (cmd === 'config' && sub === 'cache-clear') {
     res = await runCliAction('config.cacheClear', {});
+  } else if (cmd === 'codegen' && sub === 'add-target') {
+    res = await runCliAction('codegen.addTarget', {
+      lang: arg1 || flagStr(flags, 'lang'),
+      out: flagStr(flags, 'out', 'dir'),
+    });
+  } else if (cmd === 'codegen' && sub === 'verify-target') {
+    res = await runCliAction('codegen.verifyTarget', {
+      lang: arg1 || flagStr(flags, 'lang'),
+      out: flagStr(flags, 'out', 'dir') || null,
+    });
+  } else if (cmd === 'codegen') {
+    res = await runCliAction('codegen', {
+      contract: sub || flagStr(flags, 'contract', 'uri'),
+      lang: flagStr(flags, 'lang') || 'ts',
+      out: flagStr(flags, 'out', 'dir'),
+      version: flagStr(flags, 'version') || null,
+      range: flagStr(flags, 'range') || null,
+      packageName: flagStr(flags, 'package-name') || null,
+      providerId: flagStr(flags, 'provider-id') || null,
+      pluginName: flagStr(flags, 'plugin-name') || null,
+      transport: (flagStr(flags, 'transport') as 'exec' | 'static' | 'state' | 'ipc' | 'hybrid' | undefined) ?? undefined,
+      spi: !flags['no-spi'],
+    });
   } else if (cmd === 'doctor') {
     res = await runCliAction('doctor', { prune: Boolean(flags.prune) });
   } else {

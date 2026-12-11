@@ -7,7 +7,7 @@
 //   - OKF 0.2 Documentation Portal via Workers Static Assets (env.ASSETS)
 
 const SPI_VERSION = '0.2';
-const CATALOG_VERSION = '0.7.1';
+const CATALOG_VERSION = '0.8.0';
 const CORS_HEADERS: Record<string, string> = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET, HEAD, POST, OPTIONS',
@@ -823,6 +823,7 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
         baseObjects: '/v0.1/base-objects/index.json',
         patterns: '/v0.1/patterns/index.json',
         tck: '/v0.1/tck/index.json',
+        kernelTck: '/v0.1/tck/kernel-tck.json',
         templates: '/v0.1/templates/index.json',
         publish: '/api/v0.1/publish',
         federate: '/api/v0.1/federate',

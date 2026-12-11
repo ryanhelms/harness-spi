@@ -2,7 +2,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ContractCodegenEngine, renderGoKernel, renderPythonKernel } from '../../lib/codegen-core/index.mts';
 import type { BaseObjectArtifact } from '../../lib/search-engine.mts';
+import { CONTRACTS } from './contracts.mts';
+import { TCK_SUITES } from './tck.mts';
 
 const ROOT = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
 
@@ -12,6 +15,15 @@ export function buildBaseObjects(): BaseObjectArtifact[] {
   const clientSource = fs.readFileSync(path.join(ROOT, 'lib', 'client.mts'), 'utf8');
   const eventsSource = fs.readFileSync(path.join(ROOT, 'lib', 'events.mts'), 'utf8');
   const providerBaseSource = fs.readFileSync(path.join(ROOT, 'lib', 'provider-base.mts'), 'utf8');
+
+  const engine = new ContractCodegenEngine();
+  const discoveryContract = CONTRACTS.find((c) => c.id === 'harness-discovery@1') ?? CONTRACTS[0]!;
+  const discoveryTck = TCK_SUITES[discoveryContract.id] ?? null;
+  const pyDiscoveryBundle = engine.generate(discoveryContract, { tck: discoveryTck, target: 'py' });
+  const goDiscoveryBundle = engine.generate(discoveryContract, { tck: discoveryTck, target: 'go' });
+  const bridgeDiscoveryBundle = engine.generate(discoveryContract, { tck: discoveryTck, target: 'bridge' });
+  const pickFile = (files: typeof pyDiscoveryBundle.files, name: string): string =>
+    files.find((f) => f.path === name)?.content ?? '';
 
   return [
     {
@@ -107,76 +119,11 @@ export function createContractPort({ contract, contractRange = null, requiredFea
         },
         python: {
           filename: 'port_consumer.py',
-          code: `"""Base Object: Harness SPI Singleton Consumer helper (Python 3 stdlib only)."""
-import json, os, pathlib, subprocess
-
-def resolve_spi_home() -> pathlib.Path:
-    if os.environ.get("HARNESS_SPI_HOME"):
-        return pathlib.Path(os.environ["HARNESS_SPI_HOME"]).resolve()
-    if os.environ.get("XDG_CONFIG_HOME"):
-        return pathlib.Path(os.environ["XDG_CONFIG_HOME"]).resolve() / "harness-spi"
-    return pathlib.Path.home() / ".config" / "harness-spi"
-
-def invoke_exec_descriptor(desc: dict, op: str, params: dict, timeout: float = 3.0) -> dict:
-    exec_cfg = desc.get("exec") or desc.get("transports", {}).get("exec")
-    req = {"spi": "0.2", "id": "py-req-1", "contract": desc["contract"], "op": op, "params": params}
-    proc = subprocess.run(
-        [exec_cfg["command"], *exec_cfg.get("args", [])],
-        input=json.dumps(req) + "\\n", text=True, capture_output=True, timeout=timeout, check=False,
-    )
-    return json.loads(proc.stdout.strip().splitlines()[-1])
-`,
+          code: `${pickFile(pyDiscoveryBundle.files, 'client.py')}\n# Generated via harness-spi/codegen-core (pair with spi_kernel.py & models.py).\n`,
         },
         go: {
           filename: 'port_consumer.go',
-          code: `package spi
-
-import (
-	"bytes"
-	"encoding/json"
-	"os/exec"
-)
-
-type WireRequest struct {
-	SPI      string         \`json:"spi"\`
-	ID       string         \`json:"id"\`
-	Contract string         \`json:"contract"\`
-	Op       string         \`json:"op"\`
-	Params   map[string]any \`json:"params"\`
-}
-
-type WireResponse struct {
-	SPI      string         \`json:"spi"\`
-	ID       string         \`json:"id"\`
-	OK       bool           \`json:"ok"\`
-	Provider string         \`json:"provider"\`
-	Result   map[string]any \`json:"result,omitempty"\`
-	Error    *WireError     \`json:"error,omitempty"\`
-}
-
-type WireError struct {
-	Code    string \`json:"code"\`
-	Message string \`json:"message"\`
-}
-
-func InvokeExec(command string, args []string, req WireRequest) (*WireResponse, error) {
-	payload, err := json.Marshal(req)
-	if err != nil {
-		return nil, err
-	}
-	cmd := exec.Command(command, args...)
-	cmd.Stdin = bytes.NewReader(append(payload, '\\n'))
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, err
-	}
-	var resp WireResponse
-	if err := json.Unmarshal(bytes.TrimSpace(out), &resp); err != nil {
-		return nil, err
-	}
-	return &resp, nil
-}
-`,
+          code: `${pickFile(goDiscoveryBundle.files, 'client.go')}\n// Generated via harness-spi/codegen-core (pair with spi_kernel.go & models.go).\n`,
         },
       },
     },
@@ -223,96 +170,15 @@ export async function runExecProvider(providerId, handlers) {
         },
         python: {
           filename: 'spi_provider.py',
-          code: `#!/usr/bin/env python3
-"""Base Object: Harness SPI v0.2 exec provider handler (Python 3 stdlib only)."""
-import json, sys
-
-def run_exec_provider(provider_id: str, handlers: dict) -> None:
-    req = json.loads(sys.stdin.read().strip() or "{}")
-    op = req.get("op", "")
-    req_id = req.get("id", "req")
-    fn = handlers.get(op)
-    if fn is None:
-        print(json.dumps({
-            "spi": "0.2", "id": req_id, "ok": False, "provider": provider_id,
-            "error": {"code": "UNSUPPORTED_OP", "message": f"Unsupported op: {op}", "retryable": False},
-        }))
-        return
-    try:
-        result = fn(req.get("params") or {}, req.get("context") or {})
-        print(json.dumps({"spi": "0.2", "id": req_id, "ok": True, "provider": provider_id, "result": result}))
-    except Exception as exc:
-        print(json.dumps({
-            "spi": "0.2", "id": req_id, "ok": False, "provider": provider_id,
-            "error": {"code": "INTERNAL", "message": str(exc), "retryable": False},
-        }))
-`,
+          code: `${pickFile(pyDiscoveryBundle.files, 'provider.py')}\n# Generated via harness-spi/codegen-core (pair with spi_kernel.py & models.py).\n`,
         },
         bash: {
           filename: 'spi-provider.sh',
-          code: `#!/usr/bin/env bash
-# Base Object: Harness SPI v0.2 exec provider skeleton (requires jq or python3 for JSON parsing)
-set -euo pipefail
-REQ="$(cat)"
-REQ_ID="$(printf '%s' "$REQ" | jq -r '.id // "req"')"
-OP="$(printf '%s' "$REQ" | jq -r '.op // ""')"
-PROVIDER_ID="my-bash-provider"
-
-case "$OP" in
-  detect)
-    printf '{"spi":"0.2","id":"%s","ok":true,"provider":"%s","result":{"detectedIds":["claude"],"harnesses":{"claude":{"configDir":"%s/.claude","adapter":"claude"}}}}\n' "$REQ_ID" "$PROVIDER_ID" "$HOME"
-    ;;
-  resolve-homes)
-    printf '{"spi":"0.2","id":"%s","ok":true,"provider":"%s","result":{"homes":{"claude":"%s/.claude"}}}\n' "$REQ_ID" "$PROVIDER_ID" "$HOME"
-    ;;
-  *)
-    printf '{"spi":"0.2","id":"%s","ok":false,"provider":"%s","error":{"code":"UNSUPPORTED_OP","message":"Unsupported op: %s","retryable":false}}\n' "$REQ_ID" "$PROVIDER_ID" "$OP"
-    ;;
-esac
-`,
+          code: pickFile(bridgeDiscoveryBundle.files, 'spi-bridge.sh'),
         },
         go: {
           filename: 'spi_provider.go',
-          code: `package main
-
-import (
-	"bufio"
-	"encoding/json"
-	"fmt"
-	"os"
-)
-
-type Req struct {
-	ID     string         \`json:"id"\`
-	Op     string         \`json:"op"\`
-	Params map[string]any \`json:"params"\`
-}
-
-func respond(v any) {
-	b, _ := json.Marshal(v)
-	fmt.Println(string(b))
-}
-
-func RunProvider(providerID string, handlers map[string]func(map[string]any) (any, error)) {
-	scanner := bufio.NewScanner(os.Stdin)
-	if !scanner.Scan() {
-		return
-	}
-	var req Req
-	_ = json.Unmarshal(scanner.Bytes(), &req)
-	fn, ok := handlers[req.Op]
-	if !ok {
-		respond(map[string]any{"spi": "0.2", "id": req.ID, "ok": false, "provider": providerID, "error": map[string]any{"code": "UNSUPPORTED_OP", "message": "Unsupported op"}})
-		return
-	}
-	res, err := fn(req.Params)
-	if err != nil {
-		respond(map[string]any{"spi": "0.2", "id": req.ID, "ok": false, "provider": providerID, "error": map[string]any{"code": "INTERNAL", "message": err.Error()}})
-		return
-	}
-	respond(map[string]any{"spi": "0.2", "id": req.ID, "ok": true, "provider": providerID, "result": res})
-}
-`,
+          code: `${pickFile(goDiscoveryBundle.files, 'provider.go')}\n// Generated via harness-spi/codegen-core (pair with spi_kernel.go & models.go).\n`,
         },
       },
     },
@@ -507,6 +373,32 @@ export function startUnixSpiServer({ socketPath, providerId, handlers }) {
 }
 `,
         },
+      },
+    },
+    {
+      id: 'spi-kernel-polyglot',
+      name: 'Polyglot Tier-B Stdlib Kernels (Python 3.11+ & Go 1.22+)',
+      pattern: 'singleton-di',
+      languages: ['python', 'go', 'bash'],
+      summary:
+        'Zero-dependency Tier-B stdlib SPI runtime kernels (Python 3.11+ spi_kernel.py & Go 1.22+ spi_kernel.go) and Tier-A CLI bridge (spi-bridge.sh) proven 100% compliant against kernel-tck.json.',
+      tags: ['kernel', 'python', 'go', 'bash', 'zero-dep', 'semver', 'ndjson', 'codegen'],
+      implementations: {
+        python: {
+          filename: 'spi_kernel.py',
+          code: renderPythonKernel(),
+        },
+        go: {
+          filename: 'spi_kernel.go',
+          code: renderGoKernel('spi'),
+        },
+        bash: {
+          filename: 'spi-bridge.sh',
+          code: pickFile(bridgeDiscoveryBundle.files, 'spi-bridge.sh'),
+        },
+      },
+      aiHints: {
+        usage: 'Generate full typed contract SDKs + TCKs + kernels via `harness-spi codegen <contract-uri> --lang <ts|py|go|bridge> --out <dir>`.',
       },
     },
   ];

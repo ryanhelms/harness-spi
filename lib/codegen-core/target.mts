@@ -25,7 +25,7 @@ export interface EmitterContext {
 export interface GeneratedFile {
   readonly path: string;
   readonly content: string;
-  readonly kind: 'models' | 'validators' | 'client' | 'provider' | 'mock' | 'tck' | 'manifest';
+  readonly kind: 'models' | 'validators' | 'client' | 'provider' | 'mock' | 'tck' | 'manifest' | 'kernel';
 }
 
 export interface GeneratedArtifactBundle {

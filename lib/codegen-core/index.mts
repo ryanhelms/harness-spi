@@ -53,12 +53,24 @@ export {
   type LanguageTarget,
 } from './target.mts';
 
+export { BridgeTarget } from './targets/bridge.mts';
+export { GoTarget, goModulePath, renderGoKernel, renderGoType } from './targets/go.mts';
+export { PythonTarget, renderPyType, renderPythonKernel, toSnakeCase } from './targets/py.mts';
 export { TypeScriptTarget, renderTsType } from './targets/ts.mts';
 
 import type { ContractIR } from './ir.mts';
 import { normalizeContractToIR, type RawContractInput, type RawTckInput } from './normalizer.mts';
 import type { CodegenOptions, GeneratedArtifactBundle, LanguageTarget } from './target.mts';
+import { BridgeTarget } from './targets/bridge.mts';
+import { GoTarget } from './targets/go.mts';
+import { PythonTarget } from './targets/py.mts';
 import { TypeScriptTarget } from './targets/ts.mts';
+
+const TARGET_ALIASES: Record<string, string> = {
+  typescript: 'ts',
+  python: 'py',
+  golang: 'go',
+};
 
 export class LanguageTargetRegistry {
   private readonly targets = new Map<string, LanguageTarget>();
@@ -70,7 +82,12 @@ export class LanguageTargetRegistry {
   }
 
   static createDefault(): LanguageTargetRegistry {
-    return new LanguageTargetRegistry([new TypeScriptTarget()]);
+    return new LanguageTargetRegistry([
+      new TypeScriptTarget(),
+      new PythonTarget(),
+      new GoTarget(),
+      new BridgeTarget(),
+    ]);
   }
 
   register(target: LanguageTarget): this {
@@ -79,11 +96,13 @@ export class LanguageTargetRegistry {
   }
 
   get(id: string): LanguageTarget | undefined {
-    return this.targets.get(id);
+    const normalized = TARGET_ALIASES[id.toLowerCase()] ?? id.toLowerCase();
+    return this.targets.get(normalized);
   }
 
   has(id: string): boolean {
-    return this.targets.has(id);
+    const normalized = TARGET_ALIASES[id.toLowerCase()] ?? id.toLowerCase();
+    return this.targets.has(normalized);
   }
 
   list(): string[] {

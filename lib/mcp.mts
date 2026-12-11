@@ -474,6 +474,42 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         return { view: 'constructor', ...(await run(argv)) };
       },
     },
+    {
+      name: 'spi_codegen',
+      title: 'Generate Polyglot Contract SDK & TCK',
+      description:
+        'Resolve any contract + TCK from its authoritative URI and generate strict zero-dep SDKs, validators, consumer ports, provider bases, mocks, and native TCK suites (TypeScript, Python 3.11+, Go 1.22+, or Tier-A CLI Bridge).',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['contract', 'out'],
+        properties: {
+          contract: { type: 'string', description: 'Contract ID, versioned ref, local path, or URI.' },
+          lang: { type: 'string', enum: ['ts', 'py', 'go', 'bridge'], description: 'Target language (default "ts").' },
+          out: { type: 'string', description: 'Output directory path for generated SDK + TCK artifacts.' },
+          version: { type: 'string', description: 'Optional exact SemVer revision.' },
+          range: { type: 'string', description: 'Optional SemVer range.' },
+          package_name: { type: 'string', description: 'Optional target package/module name.' },
+          provider_id: { type: 'string', description: 'Optional SPI provider id for descriptor/capabilities fragments.' },
+          plugin_name: { type: 'string', description: 'Optional plugin name for capabilities fragment.' },
+          transport: { type: 'string', enum: ['exec', 'static', 'state', 'ipc', 'hybrid'] },
+          spi: { type: 'boolean', description: 'Include SPI binding/descriptor/capabilities files (default true).' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['codegen', strArg(a, 'contract')];
+        pushFlag(argv, 'lang', a.lang || 'ts');
+        pushFlag(argv, 'out', a.out);
+        pushFlag(argv, 'version', a.version);
+        pushFlag(argv, 'range', a.range);
+        pushFlag(argv, 'package-name', a.package_name);
+        pushFlag(argv, 'provider-id', a.provider_id);
+        pushFlag(argv, 'plugin-name', a.plugin_name);
+        pushFlag(argv, 'transport', a.transport);
+        if (a.spi === false) argv.push('--no-spi');
+        return run(argv);
+      },
+    },
 
     // --- Comprehensive Validation Tools ---
     {

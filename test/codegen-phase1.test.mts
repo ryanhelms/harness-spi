@@ -40,8 +40,8 @@ test('Static seam invariant: lib/codegen-core imports zero SPI-specific modules'
   }
 });
 
-test('All 6 standard contracts populate models, events[].payload, errors, stateProjection, and tck.fixtures and pass lint', () => {
-  assert.equal(CONTRACTS.length, 6);
+test('All 11 standard contracts populate models, events[].payload, errors, stateProjection, and tck.fixtures and pass lint', () => {
+  assert.equal(CONTRACTS.length, 11);
   for (const contract of CONTRACTS) {
     const tck = TCK_SUITES[contract.id];
     assert.ok(tck, `Missing TCK suite for ${contract.id}`);
@@ -96,7 +96,7 @@ test('validateOutputSchema validates nested $ref, closed-enum, open-enum, maps, 
 
 test('codegen-core + TypeScriptTarget emits strict .mts SDK + mock + node:test TCK that typechecks and passes', () => {
   const engine = createCodegenEngine();
-  assert.deepEqual(engine.listTargets(), ['ts']);
+  assert.deepEqual(engine.listTargets(), ['ts', 'py', 'go', 'bridge']);
   assert.equal(new TypeScriptTarget().id, 'ts');
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hspi-codegen-'));

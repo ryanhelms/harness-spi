@@ -1,7 +1,7 @@
 {
   "name": "harness-spi",
   "displayName": "Harness SPI",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "headline": "Open Service Provider Interface & HTTP-discoverable IoC framework for AI coding harnesses",
   "summary": "Vendor-neutral Plugin-to-Plugin IoC / DI, Extension Points, Pipelines, IPC, and Typed Events specification powered by an AI-optimized Cloudflare edge registry (D1 FTS5 + R2 + Vectorize v2), thin SDK + TCK plugin (MCP -> CLI -> HTTP), and interactive SEP-1865 MCP Apps Studio.",
   "marketplace": "ryanhelms/marketplace",
@@ -43,7 +43,7 @@
     {
       "kind": "mcp",
       "name": "harness-spi",
-      "summary": "Contract-bound SDK MCP server (36 model tools + 3 app-only tools + ui://harness-spi/studio.html SEP-1865 MCP App with Interactive Playground & Implementation Swapper) delegating 1:1 through the strict TypeScript CLI to authoritative Contract URIs."
+      "summary": "Contract-bound SDK MCP server (37 model tools + 3 app-only tools + ui://harness-spi/studio.html SEP-1865 MCP App with Interactive Playground & Implementation Swapper) delegating 1:1 through the strict TypeScript CLI to authoritative Contract URIs."
     }
   ],
   "quickstart": [
@@ -65,6 +65,11 @@
     }
   ],
   "releases": [
+    {
+      "version": "0.8.0",
+      "date": "2026-12-11",
+      "summary": "Polyglot Contract Codegen Phases 2–4 & Wave 3 Standard Contracts: shipped portable Smithy-style kernel-tck.json (/v0.1/tck/kernel-tck.json), zero-dep Python 3.11+ & Go 1.22+ targets + Tier-B stdlib kernels, Tier-A ~60-LOC CLI Bridge Kernel (Bash/Ruby/Rust/Swift), harness-spi codegen CLI + spi_codegen MCP tool, Phase 4 target bootstrapper (codegen add-target & zero-trust codegen verify-target), kernel-backed polyglot base objects, and 5 new Wave 3 standard contracts (rulebook-engine@0.1, secret-provider@0.1, dlp-sanitizer@0.1, agent-invocation@0.1, plugin-lifecycle@0.1) with full TCKs and generated lib/generated-contracts.mts."
+    },
     {
       "version": "0.7.1",
       "date": "2026-12-11",

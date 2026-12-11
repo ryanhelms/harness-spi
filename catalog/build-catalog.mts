@@ -11,12 +11,13 @@ import { buildBaseObjects } from './src/base-objects.mts';
 import { CONTRACTS } from './src/contracts.mts';
 import { PATTERNS } from './src/patterns.mts';
 import { SCHEMAS } from './src/schemas.mts';
+import { KERNEL_TCK } from './src/kernel-tck.mts';
 import { TCK_SUITES } from './src/tck.mts';
 import { TEMPLATES } from './src/templates.mts';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const OUT = path.join(ROOT, 'dist', 'catalog');
-const CATALOG_VERSION = '0.7.1';
+const CATALOG_VERSION = '0.8.0';
 const SPI_VERSION = '0.2';
 
 function sha256(str: string): string {
@@ -359,6 +360,18 @@ export function buildCatalog(outDir: string = OUT): BuildCatalogResult {
     });
   }
   writeArtifact('/v0.1/tck/index.json', { spiVersion: SPI_VERSION, count: tckIndex.length, items: tckIndex });
+  const kernelTckMeta = writeArtifact('/v0.1/tck/kernel-tck.json', KERNEL_TCK);
+  searchDocs.push({
+    chunkId: 'tck:kernel',
+    kind: 'tck',
+    id: 'kernel-tck',
+    title: 'Portable Kernel TCK Conformance Fixtures',
+    url: kernelTckMeta.path,
+    summary: KERNEL_TCK.summary,
+    estimatedTokens: kernelTckMeta.estimatedTokens,
+    facets: { kind: 'tck', contract: 'kernel', tags: ['tck', 'kernel', 'semver', 'codegen', 'polyglot'] },
+    tokens: tokenize(`kernel tck conformance semver binding ndjson pipeline collection ${KERNEL_TCK.summary}`),
+  });
 
   // 6. Templates
   const templateIndex: Array<Record<string, unknown>> = [];
@@ -496,6 +509,7 @@ export function buildCatalog(outDir: string = OUT): BuildCatalogResult {
         },
       },
       '/v0.1/tck/{contract}.tck.json': { get: { summary: 'Retrieve contract TCK conformance test vectors' } },
+      '/v0.1/tck/kernel-tck.json': { get: { summary: 'Retrieve portable Smithy-style golden kernel conformance fixtures' } },
     },
   });
 
@@ -565,6 +579,7 @@ export function buildCatalog(outDir: string = OUT): BuildCatalogResult {
       baseObjects: '/v0.1/base-objects/index.json',
       patterns: '/v0.1/patterns/index.json',
       tck: '/v0.1/tck/index.json',
+      kernelTck: '/v0.1/tck/kernel-tck.json',
       templates: '/v0.1/templates/index.json',
     },
     capabilities: {

@@ -54,17 +54,27 @@ export class SpiCodegenProfile {
     tck: TckSuite | null = null,
     options: SpiCodegenOptions = {},
   ): SpiGeneratedBundle {
-    const ir = this.engine.normalize(contract, tck);
-    const coreBundle = this.engine.generateFromIR(ir, 'ts', options);
-    const spiFiles: GeneratedFile[] = [
-      this.emitSpiBindingFile(ir, options),
-    ];
+    return this.generateForTarget(contract, tck, 'ts', options);
+  }
 
+  generateForTarget(
+    contract: ContractSpecification,
+    tck: TckSuite | null = null,
+    targetId = 'ts',
+    options: SpiCodegenOptions = {},
+  ): SpiGeneratedBundle {
+    const ir = this.engine.normalize(contract, tck);
+    const coreBundle = this.engine.generateFromIR(ir, targetId, options);
+    const spiFiles: GeneratedFile[] = [];
+
+    if (coreBundle.targetId === 'ts') {
+      spiFiles.push(this.emitSpiBindingFile(ir, options));
+    }
     if (options.emitCapabilities !== false) {
       spiFiles.push(this.emitCapabilitiesFragment(ir, options));
     }
     if (options.emitDescriptor !== false) {
-      spiFiles.push(this.emitProviderDescriptorTemplate(ir, options));
+      spiFiles.push(this.emitProviderDescriptorTemplate(ir, options, coreBundle.targetId));
     }
 
     return {
@@ -166,9 +176,21 @@ export class SpiCodegenProfile {
     };
   }
 
-  emitProviderDescriptorTemplate(ir: ContractIR, options: SpiCodegenOptions = {}): GeneratedFile {
+  emitProviderDescriptorTemplate(
+    ir: ContractIR,
+    options: SpiCodegenOptions = {},
+    targetId = 'ts',
+  ): GeneratedFile {
     const providerId = options.providerId ?? `${ir.contract.slug.replace(/@.*/, '')}-provider`;
     const transport = options.transport ?? 'exec';
+    const execSpec =
+      targetId === 'py'
+        ? { command: 'python3', args: ['./provider.py'], timeoutMs: 5000 }
+        : targetId === 'go'
+          ? { command: 'go', args: ['run', '.'], timeoutMs: 5000 }
+          : targetId === 'bridge'
+            ? { command: 'bash', args: ['./spi-bridge.sh', '--serve', providerId], timeoutMs: 5000 }
+            : { command: 'node', args: ['./provider.mts'], timeoutMs: 5000 };
     const doc: Record<string, unknown> = {
       spiVersion: SPI_VERSION,
       contract: ir.contract.id,
@@ -180,9 +202,7 @@ export class SpiCodegenProfile {
       priority: 100,
       features: ir.contract.featuresRequired,
       transport,
-      ...(transport === 'exec'
-        ? { exec: { command: 'node', args: ['./provider.mts'], timeoutMs: 5000 } }
-        : {}),
+      ...(transport === 'exec' ? { exec: execSpec } : {}),
     };
     return {
       path: `provider-descriptor.${ir.contract.slug}.json`,

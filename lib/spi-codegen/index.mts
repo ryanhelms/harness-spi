@@ -9,3 +9,17 @@ export {
 } from './profile.mts';
 
 export { emitBuiltInContractsRegistryFile } from './registry-emitter.mts';
+
+export {
+  runGoKernelTck,
+  runPythonKernelTck,
+  runTypeScriptKernelTck,
+  runTypeScriptKernelTckAsync,
+  scaffoldLanguageTarget,
+  verifyLanguageTarget,
+  type AddTargetOptions,
+  type AddTargetResult,
+  type VerifyTargetOptions,
+  type VerifyTargetResult,
+  type VerifyTargetStageResult,
+} from './bootstrapper.mts';

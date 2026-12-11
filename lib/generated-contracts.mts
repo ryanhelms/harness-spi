@@ -492,6 +492,528 @@ export interface VoiceProfileV01
 
 export type VoiceProfileV01ErrorCode = 'INVALID_PARAMS' | 'UNSUPPORTED_OP';
 
+// === rulebook-engine@0.1 (v0.1.0) ===
+
+/** Enforcement severity of a rulebook entry. */
+export type RulebookRuleSeverity = 'error' | 'warn' | 'info';
+export const RULEBOOKRULESEVERITY_VALUES: readonly RulebookRuleSeverity[] = ['error', 'warn', 'info'];
+
+export interface RulebookRuleSummary {
+  readonly id: string;
+  readonly scope: string;
+  readonly title: string;
+  readonly severity: RulebookRuleSeverity;
+  readonly source?: string | null;
+  readonly tags?: string[];
+}
+
+export interface RulebookStatusResult {
+  readonly initialized: boolean;
+  readonly configPath?: string | null;
+  readonly hubSource?: string | null;
+  readonly inSync: boolean;
+  readonly ruleCount: number;
+  readonly updatedAt?: string | null;
+}
+
+export interface RulebookEffectiveRulesResult {
+  readonly scope: string;
+  readonly harness?: string | null;
+  readonly rules: RulebookRuleSummary[];
+  readonly renderedMarkdown?: string | null;
+  readonly hash?: string | null;
+}
+
+export interface RulebookSyncResult {
+  readonly synced: boolean;
+  readonly updatedFiles: string[];
+  readonly warnings?: string[];
+}
+
+export interface RulebookSubscribeResult {
+  readonly subscribed: boolean;
+  readonly source: string;
+  readonly addedRules?: string[];
+}
+
+export interface RulebookExplainResult {
+  readonly ruleId: string;
+  readonly found: boolean;
+  readonly source?: string | null;
+  readonly precedence?: string[];
+  readonly reason?: string | null;
+}
+
+export interface RulebookEngineV01StatusParams {
+  readonly repoRoot?: string | null;
+}
+
+export interface RulebookEngineV01EffectiveRulesParams {
+  readonly repoRoot?: string | null;
+  readonly harness?: string | null;
+  readonly scope?: 'global' | 'project' | 'merged';
+}
+
+export interface RulebookEngineV01SyncParams {
+  readonly repoRoot?: string | null;
+  readonly checkOnly?: boolean;
+  readonly fetch?: boolean;
+}
+
+export interface RulebookEngineV01SubscribeParams {
+  readonly source: string;
+  readonly repoRoot?: string | null;
+  readonly rules?: string[];
+}
+
+export interface RulebookEngineV01ExplainParams {
+  readonly ruleId: string;
+  readonly repoRoot?: string | null;
+  readonly harness?: string | null;
+}
+
+export interface RulebookEngineV01RulesSyncedEvent {
+  readonly scope: string;
+  readonly repoRoot?: string | null;
+  readonly updatedCount: number;
+}
+
+export interface RulebookEngineV01RulesUpdatedEvent {
+  readonly ruleId: string;
+  readonly source?: string | null;
+}
+
+export interface RulebookEngineV01
+  extends SpiContractDef<
+    'rulebook-engine@0.1',
+    'singleton',
+    {
+      status: SpiOperationDef<RulebookEngineV01StatusParams, RulebookStatusResult>;
+      "effective-rules": SpiOperationDef<RulebookEngineV01EffectiveRulesParams, RulebookEffectiveRulesResult>;
+      sync: SpiOperationDef<RulebookEngineV01SyncParams, RulebookSyncResult>;
+      subscribe: SpiOperationDef<RulebookEngineV01SubscribeParams, RulebookSubscribeResult>;
+      explain: SpiOperationDef<RulebookEngineV01ExplainParams, RulebookExplainResult>;
+    },
+    {
+      "rules.synced": RulebookEngineV01RulesSyncedEvent;
+      "rules.updated": RulebookEngineV01RulesUpdatedEvent;
+    }
+  > {}
+
+export type RulebookEngineV01ErrorCode = 'INVALID_PARAMS' | 'UNSUPPORTED_OP' | 'UNAVAILABLE';
+
+// === secret-provider@0.1 (v0.1.0) ===
+
+/** Operational readiness state of the backing secret store. */
+export type SecretBackendHealth = 'healthy' | 'locked' | 'unreachable' | 'unconfigured';
+export const SECRETBACKENDHEALTH_VALUES: readonly SecretBackendHealth[] = ['healthy', 'locked', 'unreachable', 'unconfigured'];
+
+export interface SecretResolveEnvResult {
+  readonly env: Record<string, string>;
+  readonly resolvedNames: string[];
+  readonly missingNames?: string[];
+  readonly backend: string;
+}
+
+export interface SecretListNamesResult {
+  readonly names: string[];
+  readonly namespace?: string | null;
+  readonly backend: string;
+}
+
+export interface SecretProvisionResult {
+  readonly provisioned: boolean;
+  readonly names: string[];
+  readonly target: string;
+  readonly message?: string | null;
+}
+
+export interface SecretHealthResult {
+  readonly ok: boolean;
+  readonly status: SecretBackendHealth;
+  readonly backend: string;
+  readonly detail?: string | null;
+}
+
+export interface SecretProviderV01ResolveEnvParams {
+  readonly names: string[];
+  readonly namespace?: string | null;
+  readonly environment?: string | null;
+  readonly repoRoot?: string | null;
+}
+
+export interface SecretProviderV01ListNamesParams {
+  readonly namespace?: string | null;
+  readonly environment?: string | null;
+  readonly prefix?: string | null;
+}
+
+export interface SecretProviderV01ProvisionParams {
+  readonly names: string[];
+  readonly target: string;
+  readonly namespace?: string | null;
+  readonly environment?: string | null;
+  readonly dryRun?: boolean;
+}
+
+export interface SecretProviderV01HealthParams {
+  readonly namespace?: string | null;
+}
+
+export interface SecretProviderV01SecretRotatedEvent {
+  readonly name: string;
+  readonly namespace?: string | null;
+}
+
+export interface SecretProviderV01SecretProvisionedEvent {
+  readonly target: string;
+  readonly count: number;
+}
+
+export interface SecretProviderV01
+  extends SpiContractDef<
+    'secret-provider@0.1',
+    'singleton',
+    {
+      "resolve-env": SpiOperationDef<SecretProviderV01ResolveEnvParams, SecretResolveEnvResult>;
+      "list-names": SpiOperationDef<SecretProviderV01ListNamesParams, SecretListNamesResult>;
+      provision: SpiOperationDef<SecretProviderV01ProvisionParams, SecretProvisionResult>;
+      health: SpiOperationDef<SecretProviderV01HealthParams, SecretHealthResult>;
+    },
+    {
+      "secret.rotated": SecretProviderV01SecretRotatedEvent;
+      "secret.provisioned": SecretProviderV01SecretProvisionedEvent;
+    }
+  > {}
+
+export type SecretProviderV01ErrorCode = 'INVALID_PARAMS' | 'PERMISSION_DENIED' | 'UNAVAILABLE' | 'TIMEOUT';
+
+// === dlp-sanitizer@0.1 (v0.1.0) ===
+
+/** Gating decision produced by scan-payload pipeline stages. */
+export type DlpDecision = 'allow' | 'ask' | 'deny';
+export const DLPDECISION_VALUES: readonly DlpDecision[] = ['allow', 'ask', 'deny'];
+
+/** Severity level of a detected sensitive-data finding. */
+export type DlpSeverity = 'low' | 'medium' | 'high' | 'critical';
+export const DLPSEVERITY_VALUES: readonly DlpSeverity[] = ['low', 'medium', 'high', 'critical'];
+
+export interface DlpFinding {
+  readonly ruleId: string;
+  readonly category: string;
+  readonly severity: DlpSeverity;
+  readonly path?: string | null;
+  readonly matchPreview?: string | null;
+  readonly message?: string | null;
+}
+
+export interface DlpScanResult {
+  readonly decision: DlpDecision;
+  readonly clean: boolean;
+  readonly findings: DlpFinding[];
+  readonly findingCount: number;
+  readonly reason?: string | null;
+  readonly provider?: string | null;
+  readonly failClosed?: boolean;
+}
+
+export interface DlpRedactResult {
+  readonly clean: boolean;
+  readonly changed: boolean;
+  readonly redactedText?: string | null;
+  readonly redactedPayload?: Record<string, unknown> | null;
+  readonly findings: DlpFinding[];
+  readonly findingCount: number;
+  readonly provider?: string | null;
+}
+
+export interface DlpSanitizerV01ScanPayloadParams {
+  readonly text?: string | null;
+  readonly payload?: Record<string, unknown> | null;
+  readonly direction?: 'egress' | 'ingress' | 'internal';
+  readonly channel?: string | null;
+  readonly failOnSeverity?: DlpSeverity;
+}
+
+export interface DlpSanitizerV01RedactPayloadParams {
+  readonly text?: string | null;
+  readonly payload?: Record<string, unknown> | null;
+  readonly replacement?: string;
+  readonly direction?: 'egress' | 'ingress' | 'internal';
+  readonly channel?: string | null;
+}
+
+export interface DlpSanitizerV01DlpFindingBlockedEvent {
+  readonly ruleId: string;
+  readonly category: string;
+  readonly severity: DlpSeverity;
+  readonly channel?: string | null;
+}
+
+export interface DlpSanitizerV01DlpPayloadRedactedEvent {
+  readonly findingCount: number;
+  readonly channel?: string | null;
+}
+
+export interface DlpSanitizerV01
+  extends SpiContractDef<
+    'dlp-sanitizer@0.1',
+    'pipeline',
+    {
+      "scan-payload": SpiOperationDef<DlpSanitizerV01ScanPayloadParams, DlpScanResult>;
+      "redact-payload": SpiOperationDef<DlpSanitizerV01RedactPayloadParams, DlpRedactResult>;
+    },
+    {
+      "dlp.finding.blocked": DlpSanitizerV01DlpFindingBlockedEvent;
+      "dlp.payload.redacted": DlpSanitizerV01DlpPayloadRedactedEvent;
+    }
+  > {}
+
+export type DlpSanitizerV01ErrorCode = 'INVALID_PARAMS' | 'PERMISSION_DENIED' | 'TIMEOUT' | 'UNAVAILABLE';
+
+// === agent-invocation@0.1 (v0.1.0) ===
+
+/** Availability status of an invocable agent target. */
+export type AgentTargetStatus = 'ready' | 'unavailable' | 'degraded' | 'unknown';
+export const AGENTTARGETSTATUS_VALUES: readonly AgentTargetStatus[] = ['ready', 'unavailable', 'degraded', 'unknown'];
+
+export interface AgentTargetInfo {
+  readonly id: string;
+  readonly harness: string;
+  readonly name?: string | null;
+  readonly model?: string | null;
+  readonly status: AgentTargetStatus;
+  readonly capabilities?: string[];
+}
+
+export interface AgentListTargetsResult {
+  readonly targets: AgentTargetInfo[];
+  readonly defaultTarget?: string | null;
+}
+
+export interface AgentInvokeTurnResult {
+  readonly ok: boolean;
+  readonly target: string;
+  readonly sessionId?: string | null;
+  readonly output: string;
+  readonly exitCode?: number | null;
+  readonly durationMs?: number | null;
+  readonly model?: string | null;
+  readonly truncated?: boolean;
+}
+
+export interface AgentFanoutEntry {
+  readonly target: string;
+  readonly ok: boolean;
+  readonly sessionId?: string | null;
+  readonly output?: string | null;
+  readonly error?: string | null;
+  readonly durationMs?: number | null;
+}
+
+export interface AgentFanoutResult {
+  readonly results: AgentFanoutEntry[];
+  readonly succeeded: number;
+  readonly failed: number;
+  readonly durationMs?: number | null;
+}
+
+/** Lifecycle state of a tracked agent invocation session. */
+export type AgentSessionStatus = 'active' | 'idle' | 'completed' | 'failed' | 'unknown';
+export const AGENTSESSIONSTATUS_VALUES: readonly AgentSessionStatus[] = ['active', 'idle', 'completed', 'failed', 'unknown'];
+
+export interface AgentSessionSummary {
+  readonly sessionId: string;
+  readonly target: string;
+  readonly harness: string;
+  readonly status: AgentSessionStatus;
+  readonly cwd?: string | null;
+  readonly startedAt?: string | null;
+  readonly updatedAt?: string | null;
+}
+
+export interface AgentListSessionsResult {
+  readonly sessions: AgentSessionSummary[];
+}
+
+export interface AgentInvocationV01ListTargetsParams {
+  readonly harness?: string | null;
+  readonly includeUnavailable?: boolean;
+}
+
+export interface AgentInvocationV01InvokeTurnParams {
+  readonly target?: string | null;
+  readonly prompt: string;
+  readonly cwd?: string | null;
+  readonly sessionId?: string | null;
+  readonly model?: string | null;
+  readonly timeoutMs?: number;
+  readonly readOnly?: boolean;
+}
+
+export interface AgentInvocationV01FanoutParams {
+  readonly targets: string[];
+  readonly prompt: string;
+  readonly cwd?: string | null;
+  readonly timeoutMs?: number;
+  readonly maxConcurrency?: number;
+  readonly readOnly?: boolean;
+}
+
+export interface AgentInvocationV01ListSessionsParams {
+  readonly target?: string | null;
+  readonly status?: AgentSessionStatus;
+  readonly limit?: number;
+}
+
+export interface AgentInvocationV01InvocationCompletedEvent {
+  readonly target: string;
+  readonly sessionId?: string | null;
+  readonly ok: boolean;
+  readonly durationMs?: number | null;
+}
+
+export interface AgentInvocationV01InvocationFailedEvent {
+  readonly target: string;
+  readonly sessionId?: string | null;
+  readonly error: string;
+}
+
+export interface AgentInvocationV01
+  extends SpiContractDef<
+    'agent-invocation@0.1',
+    'singleton',
+    {
+      "list-targets": SpiOperationDef<AgentInvocationV01ListTargetsParams, AgentListTargetsResult>;
+      "invoke-turn": SpiOperationDef<AgentInvocationV01InvokeTurnParams, AgentInvokeTurnResult>;
+      fanout: SpiOperationDef<AgentInvocationV01FanoutParams, AgentFanoutResult>;
+      "list-sessions": SpiOperationDef<AgentInvocationV01ListSessionsParams, AgentListSessionsResult>;
+    },
+    {
+      "invocation.completed": AgentInvocationV01InvocationCompletedEvent;
+      "invocation.failed": AgentInvocationV01InvocationFailedEvent;
+    }
+  > {}
+
+export type AgentInvocationV01ErrorCode = 'INVALID_PARAMS' | 'UNSUPPORTED_OP' | 'UNAVAILABLE' | 'TIMEOUT';
+
+// === plugin-lifecycle@0.1 (v0.1.0) ===
+
+/** Severity level for a plugin lifecycle audit finding. */
+export type PluginFindingSeverity = 'error' | 'warn' | 'info';
+export const PLUGINFINDINGSEVERITY_VALUES: readonly PluginFindingSeverity[] = ['error', 'warn', 'info'];
+
+export interface PluginAuditFinding {
+  readonly code: string;
+  readonly severity: PluginFindingSeverity;
+  readonly message: string;
+  readonly file?: string | null;
+}
+
+export interface PluginAuditResult {
+  readonly ok: boolean;
+  readonly plugin?: string | null;
+  readonly version?: string | null;
+  readonly findings: PluginAuditFinding[];
+}
+
+export interface PluginScaffoldResult {
+  readonly ok: boolean;
+  readonly outDir: string;
+  readonly createdFiles: string[];
+}
+
+export interface PluginValidateDeployResult {
+  readonly ok: boolean;
+  readonly errors: string[];
+  readonly warnings?: string[];
+}
+
+export interface PluginConfigureDeployResult {
+  readonly ok: boolean;
+  readonly updatedFiles: string[];
+  readonly summary?: string | null;
+}
+
+export interface PluginBumpVersionResult {
+  readonly ok: boolean;
+  readonly oldVersion: string;
+  readonly newVersion: string;
+  readonly updatedFiles: string[];
+}
+
+export interface PluginVendorResult {
+  readonly ok: boolean;
+  readonly vendoredCount: number;
+  readonly updatedFiles: string[];
+}
+
+export interface PluginLifecycleV01AuditParams {
+  readonly repoRoot: string;
+  readonly strict?: boolean;
+}
+
+export interface PluginLifecycleV01ScaffoldParams {
+  readonly name: string;
+  readonly dir: string;
+  readonly template?: string | null;
+  readonly description?: string | null;
+}
+
+export interface PluginLifecycleV01ValidateDeployParams {
+  readonly repoRoot: string;
+  readonly siteDir?: string | null;
+}
+
+export interface PluginLifecycleV01ConfigureDeployParams {
+  readonly repoRoot: string;
+  readonly domain?: string | null;
+  readonly dryRun?: boolean;
+}
+
+export interface PluginLifecycleV01BumpVersionParams {
+  readonly repoRoot: string;
+  readonly version: string;
+  readonly dryRun?: boolean;
+}
+
+export interface PluginLifecycleV01VendorParams {
+  readonly repoRoot: string;
+  readonly checkOnly?: boolean;
+}
+
+export interface PluginLifecycleV01PluginAuditedEvent {
+  readonly plugin?: string | null;
+  readonly ok: boolean;
+  readonly findingCount: number;
+}
+
+export interface PluginLifecycleV01PluginVersionBumpedEvent {
+  readonly plugin?: string | null;
+  readonly oldVersion: string;
+  readonly newVersion: string;
+}
+
+export interface PluginLifecycleV01
+  extends SpiContractDef<
+    'plugin-lifecycle@0.1',
+    'singleton',
+    {
+      audit: SpiOperationDef<PluginLifecycleV01AuditParams, PluginAuditResult>;
+      scaffold: SpiOperationDef<PluginLifecycleV01ScaffoldParams, PluginScaffoldResult>;
+      "validate-deploy": SpiOperationDef<PluginLifecycleV01ValidateDeployParams, PluginValidateDeployResult>;
+      "configure-deploy": SpiOperationDef<PluginLifecycleV01ConfigureDeployParams, PluginConfigureDeployResult>;
+      "bump-version": SpiOperationDef<PluginLifecycleV01BumpVersionParams, PluginBumpVersionResult>;
+      vendor: SpiOperationDef<PluginLifecycleV01VendorParams, PluginVendorResult>;
+    },
+    {
+      "plugin.audited": PluginLifecycleV01PluginAuditedEvent;
+      "plugin.version_bumped": PluginLifecycleV01PluginVersionBumpedEvent;
+    }
+  > {}
+
+export type PluginLifecycleV01ErrorCode = 'INVALID_PARAMS' | 'UNSUPPORTED_OP' | 'UNAVAILABLE';
+
 export interface GeneratedSpiContractRegistry {
   'harness-discovery@1': HarnessDiscoveryV1;
   'policy-guard@1': PolicyGuardV1;
@@ -499,4 +1021,9 @@ export interface GeneratedSpiContractRegistry {
   'context-provider@1': ContextProviderV1;
   'agent-messaging@1': AgentMessagingV1;
   'voice-profile@0.1': VoiceProfileV01;
+  'rulebook-engine@0.1': RulebookEngineV01;
+  'secret-provider@0.1': SecretProviderV01;
+  'dlp-sanitizer@0.1': DlpSanitizerV01;
+  'agent-invocation@0.1': AgentInvocationV01;
+  'plugin-lifecycle@0.1': PluginLifecycleV01;
 }

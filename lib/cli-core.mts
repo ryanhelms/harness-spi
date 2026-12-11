@@ -68,6 +68,13 @@ import {
   semverEpoch,
   type ParsedContractRef,
 } from './semver.mts';
+import {
+  scaffoldLanguageTarget,
+  SpiCodegenProfile,
+  verifyLanguageTarget,
+  type AddTargetResult,
+  type VerifyTargetResult,
+} from './spi-codegen/index.mts';
 import { runTckVerification, type TckVerificationResult } from './tck.mts';
 import type {
   Cardinality,
@@ -377,6 +384,45 @@ export interface DoctorArgs extends WorkspaceScopedArgs {
   readonly prune?: boolean;
 }
 
+export interface CodegenArgs extends WorkspaceScopedArgs {
+  readonly contract?: string;
+  readonly uri?: string;
+  readonly lang?: string;
+  readonly out?: string;
+  readonly version?: string | null;
+  readonly range?: string | null;
+  readonly packageName?: string | null;
+  readonly package_name?: string | null;
+  readonly providerId?: string | null;
+  readonly provider_id?: string | null;
+  readonly pluginName?: string | null;
+  readonly plugin_name?: string | null;
+  readonly transport?: 'exec' | 'static' | 'state' | 'ipc' | 'hybrid';
+  readonly spi?: boolean;
+}
+
+export interface CodegenAddTargetArgs extends WorkspaceScopedArgs {
+  readonly lang?: string;
+  readonly out?: string;
+}
+
+export interface CodegenVerifyTargetArgs extends WorkspaceScopedArgs {
+  readonly lang?: string;
+  readonly out?: string | null;
+}
+
+export interface CodegenResult {
+  readonly ok: boolean;
+  readonly contract?: string;
+  readonly contractVersion?: string;
+  readonly resolvedContractUri?: string | null;
+  readonly lang: string;
+  readonly outDir?: string;
+  readonly files?: readonly string[];
+  readonly diagnostics?: readonly string[];
+  readonly error?: string;
+}
+
 // --- Computed Action Result Interfaces ---
 
 export interface OutputValueDiff {
@@ -625,6 +671,9 @@ export interface CliActionMap {
   'config.mode': CliActionSpec<ConfigModeArgs, ConfigModeResult>;
   'config.cacheClear': CliActionSpec<EmptyActionArgs, ConfigCacheClearResult>;
   doctor: CliActionSpec<DoctorArgs, DoctorResult>;
+  codegen: CliActionSpec<CodegenArgs, CodegenResult>;
+  'codegen.addTarget': CliActionSpec<CodegenAddTargetArgs, AddTargetResult>;
+  'codegen.verifyTarget': CliActionSpec<CodegenVerifyTargetArgs, VerifyTargetResult>;
 }
 
 export type CliActionName = keyof CliActionMap;
@@ -1129,7 +1178,7 @@ export async function runCliAction(
         const mockContainer = createSpiContainer({
           env,
           workspaceRoot,
-          caller: 'harness-spi-playground@0.7.1',
+          caller: 'harness-spi-playground@0.8.0',
         }).inject(channel, {
           id: 'inline-mock',
           contractVersion: contractSpec?.version || '1.0.0',
@@ -1374,7 +1423,7 @@ export async function runCliAction(
       const ev = createSpiEvent({
         contract: args.contract,
         type: args.type || 'instruction.changed',
-        source: 'harness-spi-studio@0.7.1',
+        source: 'harness-spi-studio@0.8.0',
         subject: args.subject || null,
         data: args.data || { scope: 'global', harness: 'claude', synthetic: true },
       });
@@ -1497,6 +1546,101 @@ export async function runCliAction(
         issues,
         pruned,
       };
+    }
+
+    case 'codegen': {
+      const args = rawArgs as CodegenArgs;
+      const targetRef = args.contract || args.uri;
+      if (!targetRef) throw new Error('Missing contract id or URI');
+      const lang = (args.lang || 'ts').trim().toLowerCase();
+      const outDir = path.resolve(cwd, args.out || path.join('generated', targetRef.replace(/[^a-zA-Z0-9._@-]+/g, '_')));
+
+      let contractSpec: ContractSpecification | null = null;
+      let tckSuite: TckSuite | null = null;
+      let resolvedContractUri: string | null = null;
+
+      const localCandidate = path.resolve(cwd, targetRef);
+      if (fs.existsSync(localCandidate)) {
+        const loaded = loadContractDir(localCandidate);
+        contractSpec = loaded.contract;
+        tckSuite = loaded.tck;
+        resolvedContractUri = `file://${localCandidate}`;
+      } else {
+        const fetched = await fetchContractFromUri(targetRef, {
+          version: args.version || null,
+          range: args.range || null,
+          env,
+          cwd,
+        });
+        if (!fetched.ok || !fetched.contract) {
+          return {
+            ok: false,
+            lang,
+            error: fetched.error || `Failed to resolve contract "${targetRef}"`,
+          };
+        }
+        contractSpec = fetched.contract;
+        resolvedContractUri = fetched.meta?.resolvedUri || null;
+        const client = createCatalogClient({ env });
+        const tckRes = await client.getTckSuite(targetRef, { version: contractSpec.version, cwd });
+        if (tckRes.ok && tckRes.suite) {
+          tckSuite = tckRes.suite;
+        }
+      }
+
+      if (!contractSpec) {
+        return { ok: false, lang, error: `Unreadable contract "${targetRef}"` };
+      }
+
+      const profile = new SpiCodegenProfile();
+      const bundle = profile.generateForTarget(contractSpec, tckSuite, lang, {
+        packageName: args.packageName || args.package_name || undefined,
+        providerId: args.providerId || args.provider_id || undefined,
+        pluginName: args.pluginName || args.plugin_name || undefined,
+        transport: args.transport,
+      });
+
+      fs.mkdirSync(outDir, { recursive: true });
+      const writtenFiles: string[] = [];
+      const allFiles = args.spi === false ? bundle.coreBundle.files : [...bundle.coreBundle.files, ...bundle.spiFiles];
+      for (const f of allFiles) {
+        const dest = path.resolve(outDir, f.path);
+        if (!dest.startsWith(outDir + path.sep) && dest !== outDir) {
+          throw new Error(`Refusing path traversal output "${f.path}"`);
+        }
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, f.content, 'utf8');
+        writtenFiles.push(dest);
+      }
+
+      return {
+        ok: true,
+        contract: bundle.contractId,
+        contractVersion: bundle.contractVersion,
+        resolvedContractUri,
+        lang: bundle.coreBundle.targetId,
+        outDir,
+        files: writtenFiles,
+        diagnostics: bundle.ir.diagnostics,
+      };
+    }
+
+    case 'codegen.addTarget': {
+      const args = rawArgs as CodegenAddTargetArgs;
+      if (!args.lang) throw new Error('Missing --lang <target>');
+      const outDir = path.resolve(cwd, args.out || path.join('lib', 'codegen-core', 'targets'));
+      return scaffoldLanguageTarget({ lang: args.lang, outDir });
+    }
+
+    case 'codegen.verifyTarget': {
+      const args = rawArgs as CodegenVerifyTargetArgs;
+      if (!args.lang) throw new Error('Missing --lang <target>');
+      return verifyLanguageTarget({
+        lang: args.lang,
+        outDir: args.out ? path.resolve(cwd, args.out) : null,
+        env,
+        workspaceRoot,
+      });
     }
 
     default:
