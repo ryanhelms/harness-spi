@@ -1,35 +1,48 @@
 {
   "name": "harness-spi",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": false,
   "type": "module",
-  "description": "Open Service Provider Interface (SPI) & HTTP-discoverable IoC/DI framework, SDK, TCK, and MCP Apps Studio for AI coding harness plugins.",
+  "description": "Open Service Provider Interface (SPI) & HTTP-discoverable strict TypeScript IoC/DI framework, SDK, TCK, and MCP Apps Studio for AI coding harness plugins.",
   "license": "MIT",
   "author": "Ryan Helms",
   "bin": {
-    "harness-spi": "./scripts/harness-spi.mjs"
+    "harness-spi": "./scripts/harness-spi.mts"
   },
   "exports": {
-    ".": "./lib/container.mjs",
-    "./lite": "./lib/lite.mjs",
-    "./events": "./lib/events.mjs",
-    "./catalog": "./lib/catalog-client.mjs",
-    "./tck": "./lib/tck.mjs",
-    "./http": "./server/handler.mjs"
+    ".": "./lib/client.mts",
+    "./client": "./lib/client.mts",
+    "./types": "./lib/types.mts",
+    "./container": "./lib/container.mts",
+    "./lite": "./lib/lite.mts",
+    "./ports": "./lib/ports.mts",
+    "./provider": "./lib/provider-base.mts",
+    "./transports": "./lib/transports.mts",
+    "./strategies": "./lib/strategies.mts",
+    "./semver": "./lib/semver.mts",
+    "./events": "./lib/events.mts",
+    "./uri": "./lib/uri-resolver.mts",
+    "./validators": "./lib/validators.mts",
+    "./catalog": "./lib/catalog-client.mts",
+    "./tck": "./lib/tck.mts",
+    "./http": "./server/handler.mts"
   },
   "scripts": {
-    "build:catalog": "node catalog/build-catalog.mjs",
-    "build:studio": "node studio/build-studio.mjs",
+    "typecheck": "tsc --noEmit && tsc -p studio/tsconfig.json --noEmit",
+    "build:catalog": "node catalog/build-catalog.mts",
+    "build:studio": "node studio/build-studio.mts",
     "build": "npm run build:catalog && npm run build:studio",
-    "serve": "node scripts/harness-spi.mjs serve",
-    "test": "node --test test/*.test.mjs",
-    "verify": "npm run build && npm test"
+    "serve": "node scripts/harness-spi.mts serve",
+    "test": "node --test test/*.test.mts",
+    "verify": "npm run typecheck && npm run build && npm test"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.18.0"
   },
   "devDependencies": {
     "@modelcontextprotocol/ext-apps": "^1.0.0",
-    "esbuild": "^0.25.0"
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.25.0",
+    "typescript": "^7.0.2"
   }
 }

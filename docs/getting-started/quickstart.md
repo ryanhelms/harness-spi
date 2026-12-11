@@ -5,8 +5,8 @@ description: Install the thin SDK + TCK plugin, search live contracts over HTTPS
 status: stable
 tags: [quickstart, cli, mcp, studio, tck]
 generated:
-  by: harness-spi/0.1.0
-  at: "2026-12-11T10:35:00Z"
+  by: harness-spi/0.4.0
+  at: "2026-12-11T11:45:00Z"
 stale_after: "2027-06-11T00:00:00Z"
 ---
 
@@ -15,17 +15,17 @@ stale_after: "2027-06-11T00:00:00Z"
 ## Discover Live Contracts Over HTTPS
 
 ```bash
-node scripts/harness-spi.mjs catalog discover --json
-node scripts/harness-spi.mjs search "policy guard pipeline" --kind contract --json
+node scripts/harness-spi.mts catalog discover --json
+node scripts/harness-spi.mts search "policy guard pipeline" --kind contract --json
 ```
 
 ## Generate a Plugin Construction Blueprint
 
 ```bash
-node scripts/harness-spi.mjs construct plan \
+node scripts/harness-spi.mts construct plan \
   --contract harness-discovery@1 \
   --role provider \
-  --lang python \
+  --lang ts \
   --transport exec \
   --json
 ```
@@ -33,7 +33,7 @@ node scripts/harness-spi.mjs construct plan \
 ## Verify Any Provider Against the Live TCK
 
 ```bash
-node scripts/harness-spi.mjs verify harness-discovery@1 harness-detection --json
+node scripts/harness-spi.mts verify harness-discovery@1 harness-detection --json
 ```
 
 ## Launch Harness SPI Studio (SEP-1865 MCP App)

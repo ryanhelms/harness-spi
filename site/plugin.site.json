@@ -1,7 +1,7 @@
 {
   "name": "harness-spi",
   "displayName": "Harness SPI",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "headline": "Open Service Provider Interface & HTTP-discoverable IoC framework for AI coding harnesses",
   "summary": "Vendor-neutral Plugin-to-Plugin IoC / DI, Extension Points, Pipelines, IPC, and Typed Events specification powered by an AI-optimized Cloudflare edge registry (D1 FTS5 + R2 + Vectorize v2), thin SDK + TCK plugin (MCP -> CLI -> HTTP), and interactive SEP-1865 MCP Apps Studio.",
   "marketplace": "ryanhelms/marketplace",
@@ -43,28 +43,43 @@
     {
       "kind": "mcp",
       "name": "harness-spi",
-      "summary": "Contract-bound SDK MCP server (17 model tools + 3 app-only tools + ui://harness-spi/studio.html SEP-1865 MCP App) delegating 1:1 through the CLI to https://harness-spi.helms.ai."
+      "summary": "Contract-bound SDK MCP server (34 model tools + 3 app-only tools + ui://harness-spi/studio.html SEP-1865 MCP App) delegating 1:1 through the strict TypeScript CLI to authoritative Contract URIs."
     }
   ],
   "quickstart": [
     {
       "title": "Discover live contracts, base objects, and patterns over HTTPS",
-      "command": "node scripts/harness-spi.mjs catalog discover --json"
+      "command": "node scripts/harness-spi.mts catalog discover --json"
     },
     {
       "title": "Hybrid semantic + BM25 search across core, community, and federated contracts",
-      "command": "node scripts/harness-spi.mjs search \"policy guard pipeline\" --kind contract --json"
+      "command": "node scripts/harness-spi.mts search \"policy guard pipeline\" --kind contract --json"
     },
     {
       "title": "Scaffold a custom contract and verify SemVer compatibility",
-      "command": "node scripts/harness-spi.mjs contract init @acme/ticket-context@1 --cardinality collection"
+      "command": "node scripts/harness-spi.mts contract init @acme/ticket-context@1 --cardinality collection"
     },
     {
       "title": "Verify any installed provider against the live HTTP TCK conformance suite",
-      "command": "node scripts/harness-spi.mjs verify harness-discovery@1 harness-detection --json"
+      "command": "node scripts/harness-spi.mts verify harness-discovery@1 harness-detection --json"
     }
   ],
   "releases": [
+    {
+      "version": "0.4.0",
+      "date": "2026-12-11",
+      "summary": "Strict TypeScript (.mts) SDK & Pluggable Client conversion (zero runtime deps, Node >=22.18 native TS, strict tsc --noEmit): introduces HarnessSpiClient<TRegistry> & HarnessSpiClientBuilder, declaration-mergeable SpiContractRegistry, generic SingletonPort/CollectionPort/PipelinePort, abstract SpiProviderBase/ExecProviderBase/StaticProviderBase/HybridProviderBase, pluggable SpiTransport, SpiPipelineStrategy, SpiInvocationMiddleware, SpiUriSchemeHandler, SpiValidationRule, immutable SemverVersion/SemverRange value objects, and strict TS MCP Apps Studio."
+    },
+    {
+      "version": "0.3.0",
+      "date": "2026-12-11",
+      "summary": "Strict MCP -> CLI subprocess execution across all 37 MCP tools, authoritative Contract URI resolution (file://, local/*, https://, reverse-DNS domain/.well-known, registry), and complete contract/descriptor/capabilities/envelope/bindings/plugin validation suite."
+    },
+    {
+      "version": "0.2.0",
+      "date": "2026-12-11",
+      "summary": "Option C Hybrid Compatibility-Epoch Channels (@<major> / @0.<minor>) + First-Class SemVer (contractVersion / contractRange), exact-revision TCK pinning, and /v0.1/contracts/<slug>/versions.json."
+    },
     {
       "version": "0.1.0",
       "date": "2026-12-11",

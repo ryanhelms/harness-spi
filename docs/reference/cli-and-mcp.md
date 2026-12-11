@@ -5,14 +5,14 @@ description: Contract-bound CLI commands, 37 MCP tools strictly executing the CL
 status: stable
 tags: [reference, cli, mcp, mcp-apps, tools, semver, validation, uri]
 generated:
-  by: harness-spi/0.3.0
-  at: "2026-12-11T11:15:00Z"
+  by: harness-spi/0.4.0
+  at: "2026-12-11T11:45:00Z"
 stale_after: "2027-06-11T00:00:00Z"
 ---
 
 # CLI & MCP Server Reference
 
-**Strict Architectural Invariant:** 100% of MCP tools and data resources in `lib/mcp.mjs` execute `scripts/harness-spi.mjs` directly as a CLI subprocess (`MCP -> CLI -> Resolved Contract URI`), and every contract/TCK retrieval resolves and fetches directly from the authoritative local (`file://`, `local/*`) or remote (`https://`, `<domain>/*`, registry) URI.
+**Strict Architectural Invariant:** 100% of MCP tools and data resources in `lib/mcp.mts` execute `scripts/harness-spi.mts` directly as a CLI subprocess (`MCP -> CLI -> Resolved Contract URI`), and every contract/TCK retrieval resolves and fetches directly from the authoritative local (`file://`, `local/*`) or remote (`https://`, `<domain>/*`, registry) URI.
 
 ## Core MCP Tools (`34` Model + `3` App-Only)
 

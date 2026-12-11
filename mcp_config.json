@@ -2,7 +2,7 @@
   "mcpServers": {
     "harness-spi": {
       "command": "node",
-      "args": ["${PLUGIN_ROOT}/scripts/harness-spi.mjs", "mcp"]
+      "args": ["${PLUGIN_ROOT}/scripts/harness-spi.mts", "mcp"]
     }
   }
 }

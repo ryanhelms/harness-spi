@@ -1,0 +1,1082 @@
+// Generic Extensible Level 0-4 Harness SPI IoC / DI Container (`SpiContainer<TRegistry>` + `SpiContainerBuilder`).
+// Supports pluggable SpiTransport subclasses, SpiPipelineStrategy subclasses, SpiInvocationMiddleware,
+// 6-tier DI precedence, Option C SemVer contractRange filtering, and full explain() traces.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  SPI_VERSION,
+  assertValidContractId,
+  assertValidProviderId,
+  checkDescriptorPermissions,
+  contractProvidersDir,
+  contractToEnvVar,
+  expandTilde,
+  readJsonSafe,
+  resolveSpiHome,
+  spiBindingsPath,
+  spiConfigPath,
+  writeJsonAtomic,
+} from './paths.mts';
+import {
+  channelToDefaultVersion,
+  compareSemver,
+  contractVersionMatchesChannel,
+  isValidSemver,
+  isValidSemverRange,
+  satisfiesSemver,
+} from './semver.mts';
+import {
+  CircuitBreakerMiddleware,
+  PipelineStrategyRegistry,
+  type InvocationMiddlewareContext,
+  type SpiInvocationMiddleware,
+  type SpiPipelineStrategy,
+} from './strategies.mts';
+import { TransportRegistry, type SpiTransport } from './transports.mts';
+import type {
+  Cardinality,
+  CollectionInvocationItem,
+  CollectionInvocationResult,
+  ContractRegistryMap,
+  ExplainReport,
+  FailMode,
+  HealthCheckResult,
+  InjectedProvider,
+  PipelineInvocationResult,
+  PipelinePolicy,
+  ProviderDescriptor,
+  ProviderEntry,
+  ResolutionCandidateTrace,
+  ResolutionTier,
+  SingletonInvocationResult,
+  SpiConfig,
+  SpiContractRegistry,
+  SpiError,
+  TransportInvokeResult,
+  UserBindingsFile,
+  UserContractBinding,
+  WireRequestContext,
+  WorkspaceBindingsFile,
+  WorkspaceContractBinding,
+} from './types.mts';
+
+export function readSpiConfig({ env = process.env }: { env?: NodeJS.ProcessEnv } = {}): SpiConfig {
+  const data = readJsonSafe<Partial<SpiConfig> | null>(spiConfigPath(env), null);
+  return {
+    spiVersion: SPI_VERSION,
+    catalogMode: data?.catalogMode || 'http-with-cache',
+    catalogs: Array.isArray(data?.catalogs) ? data.catalogs : [],
+    timeouts: {
+      stateMs: Number(data?.timeouts?.stateMs) || 200,
+      ipcMs: Number(data?.timeouts?.ipcMs) || 1500,
+      execMs: Number(data?.timeouts?.execMs) || 3000,
+    },
+    ...(data && typeof data === 'object' ? data : {}),
+  } as SpiConfig;
+}
+
+export function readUserBindings({ env = process.env }: { env?: NodeJS.ProcessEnv } = {}): UserBindingsFile {
+  const data = readJsonSafe<Partial<UserBindingsFile> | null>(spiBindingsPath(env), null);
+  return {
+    spiVersion: SPI_VERSION,
+    contracts: data?.contracts && typeof data.contracts === 'object' ? data.contracts : {},
+  };
+}
+
+export function writeUserBindings(
+  bindings: Partial<UserBindingsFile>,
+  { env = process.env }: { env?: NodeJS.ProcessEnv } = {},
+): { ok: true; file: string; bindings: UserBindingsFile } {
+  const payload: UserBindingsFile = {
+    spiVersion: SPI_VERSION,
+    contracts: bindings?.contracts && typeof bindings.contracts === 'object' ? bindings.contracts : {},
+    updatedAt: new Date().toISOString(),
+  };
+  writeJsonAtomic(spiBindingsPath(env), payload);
+  return { ok: true, file: spiBindingsPath(env), bindings: payload };
+}
+
+export function readWorkspaceBindings(
+  workspaceRoot: string | null | undefined,
+): { file: string; bindings: Record<string, WorkspaceContractBinding>; recommendedProviders: WorkspaceBindingsFile['recommendedProviders'] } | null {
+  if (!workspaceRoot) return null;
+  const file = path.join(path.resolve(workspaceRoot), '.harness-spi.json');
+  const data = readJsonSafe<Partial<WorkspaceBindingsFile> | null>(file, null);
+  if (!data || typeof data !== 'object') return null;
+  return { file, bindings: data.bindings || {}, recommendedProviders: data.recommendedProviders || [] };
+}
+
+export interface BindContractOptions {
+  provider?: string | null;
+  contractRange?: string | null;
+  order?: readonly string[] | null;
+  disabled?: readonly string[] | null;
+  mode?: Cardinality | null;
+  failMode?: FailMode | null;
+  scope?: 'user' | 'workspace';
+  workspaceRoot?: string | null;
+  env?: NodeJS.ProcessEnv;
+}
+
+export function bindContract(
+  contractId: string,
+  {
+    provider = null,
+    contractRange = null,
+    order = null,
+    disabled = null,
+    mode = null,
+    failMode = null,
+    scope = 'user',
+    workspaceRoot = null,
+    env = process.env,
+  }: BindContractOptions = {},
+): { ok: true; scope: 'user' | 'workspace'; file: string; contract: string; binding: UserContractBinding | WorkspaceContractBinding } {
+  assertValidContractId(contractId);
+  if (provider !== null && provider !== 'builtin' && provider !== 'disabled' && provider !== 'auto') {
+    assertValidProviderId(provider);
+  }
+  if (contractRange !== null && contractRange !== '' && contractRange !== 'auto' && !isValidSemverRange(contractRange)) {
+    throw new Error(`Invalid SemVer contractRange "${contractRange}"`);
+  }
+
+  if (scope === 'workspace') {
+    if (!workspaceRoot) throw new Error('workspaceRoot is required when scope is "workspace"');
+    const file = path.join(path.resolve(workspaceRoot), '.harness-spi.json');
+    const current = readJsonSafe<WorkspaceBindingsFile>(file, { spiVersion: SPI_VERSION, bindings: {} });
+    current.bindings = current.bindings || {};
+    const next: WorkspaceContractBinding = { ...(current.bindings[contractId] || {}) };
+    if (provider === 'auto') {
+      delete next.preferred;
+      delete next.provider;
+    } else if (provider !== null) {
+      next.preferred = [provider];
+    }
+    if (contractRange === '' || contractRange === 'auto') delete next.contractRange;
+    else if (contractRange !== null) next.contractRange = contractRange;
+    if (Array.isArray(order)) next.order = order.map((id) => assertValidProviderId(id));
+    if (Array.isArray(disabled)) next.disabled = disabled.map((id) => assertValidProviderId(id));
+    current.bindings[contractId] = next;
+    fs.writeFileSync(file, `${JSON.stringify(current, null, 2)}\n`, 'utf8');
+    return { ok: true, scope: 'workspace', file, contract: contractId, binding: next };
+  }
+
+  const current = readUserBindings({ env });
+  const next: UserContractBinding = { ...(current.contracts[contractId] || {}) };
+  if (mode) next.mode = mode;
+  if (provider === 'auto') {
+    delete next.provider;
+  } else if (provider !== null) {
+    next.provider = provider;
+  }
+  if (contractRange === '' || contractRange === 'auto') delete next.contractRange;
+  else if (contractRange !== null) next.contractRange = contractRange;
+  if (Array.isArray(order)) next.order = order.map((id) => assertValidProviderId(id));
+  if (Array.isArray(disabled)) next.disabled = disabled.map((id) => assertValidProviderId(id));
+  if (failMode) next.failMode = failMode;
+  current.contracts[contractId] = next;
+  const saved = writeUserBindings(current, { env });
+  return { ok: true, scope: 'user', file: saved.file, contract: contractId, binding: next };
+}
+
+export function listRegisteredContracts({ env = process.env }: { env?: NodeJS.ProcessEnv } = {}): string[] {
+  const dir = path.join(resolveSpiHome(env), 'contracts');
+  if (!fs.existsSync(dir)) return [];
+  const out: string[] = [];
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!ent.isDirectory()) continue;
+    out.push(ent.name.replace(/__/g, '/'));
+  }
+  return out;
+}
+
+export function checkDescriptorHealth(
+  descriptor: ProviderDescriptor,
+  env: NodeJS.ProcessEnv = process.env,
+  transports: TransportRegistry = TransportRegistry.createDefault(),
+): HealthCheckResult {
+  if (descriptor.health?.mode === 'file-exists' && descriptor.health.path) {
+    const p = expandTilde(descriptor.health.path, env);
+    if (!fs.existsSync(p)) return { ok: false, status: 'stale', reason: `missing file: ${p}` };
+  }
+
+  const kindsToCheck =
+    descriptor.transport === 'hybrid'
+      ? Object.keys(descriptor.transports || {})
+      : [descriptor.transport];
+
+  let foundAnyConfig = false;
+  for (const kind of kindsToCheck) {
+    const driver = transports.get(kind);
+    const cfg = driver ? driver.extractConfig(descriptor) : (descriptor as unknown as Record<string, unknown>)[kind] ?? descriptor.transports?.[kind];
+    if (cfg !== null && cfg !== undefined) {
+      foundAnyConfig = true;
+      if (driver && descriptor.transport !== 'hybrid') {
+        const res = driver.checkHealth(cfg, env);
+        if (!res.ok) return res;
+      }
+    }
+  }
+  if (!foundAnyConfig) {
+    return { ok: false, status: 'invalid', reason: 'no transport configuration present' };
+  }
+  return { ok: true, status: 'healthy' };
+}
+
+export function listProviders(
+  contractId: string | null = null,
+  { env = process.env, transports }: { env?: NodeJS.ProcessEnv; transports?: TransportRegistry } = {},
+): ProviderEntry[] {
+  const contracts = contractId ? [assertValidContractId(contractId)] : listRegisteredContracts({ env });
+  const results: ProviderEntry[] = [];
+  const tReg = transports ?? TransportRegistry.createDefault();
+  for (const cid of contracts) {
+    const dir = contractProvidersDir(cid, env);
+    if (!fs.existsSync(dir)) continue;
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (!ent.isFile() || !ent.name.endsWith('.json')) continue;
+      const file = path.join(dir, ent.name);
+      const descriptor = readJsonSafe<ProviderDescriptor | null>(file, null);
+      if (!descriptor || typeof descriptor !== 'object' || !descriptor.id || descriptor.contract !== cid) continue;
+      const perm = checkDescriptorPermissions(file);
+      const health = checkDescriptorHealth(descriptor, env, tReg);
+      results.push({ contract: cid, id: descriptor.id, file, descriptor, permissions: perm, health });
+    }
+  }
+  return results;
+}
+
+export function registerProvider(
+  descriptor: ProviderDescriptor,
+  { env = process.env, allowedTransports }: { env?: NodeJS.ProcessEnv; allowedTransports?: readonly string[] } = {},
+): { ok: true; file: string; descriptor: ProviderDescriptor } {
+  if (!descriptor || typeof descriptor !== 'object') {
+    throw new Error('Provider descriptor must be an object');
+  }
+  assertValidContractId(descriptor.contract);
+  assertValidProviderId(descriptor.id);
+  const validTransports = allowedTransports ?? ['static', 'state', 'exec', 'ipc', 'hybrid'];
+  if (!validTransports.includes(descriptor.transport) && !descriptor.transports?.[descriptor.transport] && !(descriptor as unknown as Record<string, unknown>)[descriptor.transport]) {
+    throw new Error(`Invalid provider transport "${descriptor.transport}" (valid: ${validTransports.join(', ')})`);
+  }
+  const contractVersion = descriptor.contractVersion
+    ? String(descriptor.contractVersion).trim()
+    : channelToDefaultVersion(descriptor.contract);
+  if (!contractVersion || !isValidSemver(contractVersion)) {
+    throw new Error(`Invalid SemVer contractVersion "${String(descriptor.contractVersion)}"`);
+  }
+  if (!contractVersionMatchesChannel(descriptor.contract, contractVersion)) {
+    throw new Error(
+      `Provider contractVersion "${contractVersion}" does not match compatibility-epoch channel "${descriptor.contract}"`,
+    );
+  }
+  const customTransportKey =
+    !['static', 'state', 'exec', 'ipc', 'hybrid'].includes(descriptor.transport) &&
+    (descriptor as unknown as Record<string, unknown>)[descriptor.transport] !== undefined
+      ? descriptor.transport
+      : null;
+
+  const normalized: ProviderDescriptor = {
+    spiVersion: SPI_VERSION,
+    contract: descriptor.contract,
+    contractVersion,
+    ...(descriptor.contractUri ? { contractUri: descriptor.contractUri } : {}),
+    id: descriptor.id,
+    name: descriptor.name || descriptor.id,
+    version: descriptor.version || '0.1.0',
+    enabled: descriptor.enabled !== false,
+    priority: Number.isFinite(Number(descriptor.priority)) ? Number(descriptor.priority) : 100,
+    stage: descriptor.stage || 'default',
+    features: Array.isArray(descriptor.features) ? [...new Set(descriptor.features.map(String))] : [],
+    transport: descriptor.transport,
+    ...(descriptor.static ? { static: descriptor.static } : {}),
+    ...(descriptor.state ? { state: descriptor.state } : {}),
+    ...(descriptor.exec ? { exec: descriptor.exec } : {}),
+    ...(descriptor.ipc ? { ipc: descriptor.ipc } : {}),
+    ...(customTransportKey
+      ? { [customTransportKey]: (descriptor as unknown as Record<string, unknown>)[customTransportKey] }
+      : {}),
+    ...(descriptor.transports ? { transports: descriptor.transports } : {}),
+    ...(descriptor.opRouting ? { opRouting: descriptor.opRouting } : {}),
+    ...(descriptor.health ? { health: descriptor.health } : {}),
+    metadata: {
+      ...(descriptor.metadata && typeof descriptor.metadata === 'object' ? descriptor.metadata : {}),
+      registeredAt: new Date().toISOString(),
+    },
+  };
+  const file = path.join(contractProvidersDir(normalized.contract, env), `${normalized.id}.json`);
+  writeJsonAtomic(file, normalized);
+  return { ok: true, file, descriptor: normalized };
+}
+
+export function unregisterProvider(
+  contractId: string,
+  providerId: string,
+  { env = process.env }: { env?: NodeJS.ProcessEnv } = {},
+): { ok: true; contract: string; id: string; removed: string } | { ok: false; error: string } {
+  assertValidContractId(contractId);
+  assertValidProviderId(providerId);
+  const file = path.join(contractProvidersDir(contractId, env), `${providerId}.json`);
+  if (!fs.existsSync(file)) return { ok: false, error: `Provider "${providerId}" not found for ${contractId}` };
+  fs.unlinkSync(file);
+  return { ok: true, contract: contractId, id: providerId, removed: file };
+}
+
+// --- Selected Candidate Union ---
+
+export interface SelectedInjectedCandidate {
+  readonly kind: 'injected';
+  readonly id: string;
+  readonly contractVersion: string | null;
+  readonly features: readonly string[];
+  readonly priority: number;
+  readonly stage: string;
+  readonly invoke: InjectedProvider['invoke'];
+}
+
+export interface SelectedRegistryCandidate extends ProviderEntry {
+  readonly kind: 'registry';
+  readonly contractVersion: string;
+}
+
+export type SelectedCandidate = SelectedInjectedCandidate | SelectedRegistryCandidate;
+
+export interface ResolutionPlan {
+  readonly contract: string;
+  readonly contractRange: string | null;
+  readonly cardinality: Cardinality;
+  readonly tier: ResolutionTier;
+  readonly directive: string;
+  readonly selected: SelectedCandidate[];
+  readonly candidates: ResolutionCandidateTrace[];
+}
+
+export interface ResolveOptions {
+  requiredFeatures?: readonly string[];
+  contractRange?: string | null;
+  includePrerelease?: boolean;
+  cardinality?: Cardinality;
+}
+
+export interface SingletonInvokeOptions<TResult = unknown> {
+  requiredFeatures?: readonly string[];
+  contractRange?: string | null;
+  includePrerelease?: boolean;
+  failMode?: FailMode;
+  fallback?: (
+    op: string,
+    params: Record<string, unknown>,
+    info: { reason: string; error?: SpiError; failedProvider?: string },
+  ) => Promise<TResult> | TResult;
+}
+
+export interface CollectionInvokeOptions {
+  requiredFeatures?: readonly string[];
+  contractRange?: string | null;
+  includePrerelease?: boolean;
+}
+
+export interface PipelineInvokeOptions<TResult = unknown> {
+  policy?: PipelinePolicy;
+  failMode?: FailMode;
+  requiredFeatures?: readonly string[];
+  contractRange?: string | null;
+  includePrerelease?: boolean;
+  fallback?: (op: string, params: Record<string, unknown>, info: { reason: string }) => Promise<TResult> | TResult;
+}
+
+export interface SpiContainerOptions<TRegistry extends ContractRegistryMap<TRegistry> = SpiContractRegistry> {
+  env?: NodeJS.ProcessEnv;
+  workspaceRoot?: string | null;
+  caller?: string;
+  injected?: { [K in keyof TRegistry]?: InjectedProvider<TRegistry[K]> | readonly InjectedProvider<TRegistry[K]>[] } &
+    Record<string, InjectedProvider<any> | readonly InjectedProvider<any>[] | undefined>;
+  transports?: TransportRegistry;
+  strategies?: PipelineStrategyRegistry;
+  middlewares?: readonly SpiInvocationMiddleware[];
+}
+
+export class SpiContainer<TRegistry extends ContractRegistryMap<TRegistry> = SpiContractRegistry> {
+  readonly env: NodeJS.ProcessEnv;
+  readonly workspaceRoot: string | null;
+  readonly caller: string;
+  readonly config: SpiConfig;
+  readonly transports: TransportRegistry;
+  readonly strategies: PipelineStrategyRegistry;
+  private readonly circuitBreaker: CircuitBreakerMiddleware;
+  private readonly middlewares: SpiInvocationMiddleware[];
+  private readonly injected: Record<string, InjectedProvider<any> | readonly InjectedProvider<any>[] | undefined>;
+
+  constructor(options: SpiContainerOptions<TRegistry> = {}) {
+    this.env = options.env ?? process.env;
+    this.workspaceRoot = options.workspaceRoot ?? null;
+    this.caller = options.caller ?? 'harness-spi@0.4.0';
+    this.config = readSpiConfig({ env: this.env });
+    this.transports = options.transports ? options.transports.clone() : TransportRegistry.createDefault();
+    this.strategies = options.strategies ? options.strategies.clone() : PipelineStrategyRegistry.createDefault();
+    this.circuitBreaker = new CircuitBreakerMiddleware();
+    this.middlewares = [...(options.middlewares ?? [])];
+    this.injected = { ...(options.injected ?? {}) };
+  }
+
+  static builder<TReg extends ContractRegistryMap<TReg> = SpiContractRegistry>(): SpiContainerBuilder<TReg> {
+    return new SpiContainerBuilder<TReg>();
+  }
+
+  useTransport<TConfig>(transport: SpiTransport<TConfig>): this {
+    this.transports.register(transport);
+    return this;
+  }
+
+  usePipelineStrategy<TResult>(strategy: SpiPipelineStrategy<TResult>): this {
+    this.strategies.register(strategy);
+    return this;
+  }
+
+  useMiddleware(middleware: SpiInvocationMiddleware): this {
+    this.middlewares.push(middleware);
+    return this;
+  }
+
+  inject<K extends keyof TRegistry & string>(
+    contractId: K,
+    provider: InjectedProvider<TRegistry[K]> | readonly InjectedProvider<TRegistry[K]>[],
+  ): this;
+  inject(contractId: string, provider: InjectedProvider<any> | readonly InjectedProvider<any>[]): this;
+  inject(contractId: string, provider: InjectedProvider<any> | readonly InjectedProvider<any>[]): this {
+    this.injected[contractId] = provider;
+    return this;
+  }
+
+  resetCircuits(): void {
+    this.circuitBreaker.reset();
+  }
+
+  async invokeDescriptor<TResult = unknown>(
+    entry: ProviderEntry,
+    op: string,
+    params: Record<string, unknown>,
+  ): Promise<TransportInvokeResult<TResult>> {
+    const { descriptor, file, permissions } = entry;
+    const context: WireRequestContext = {
+      caller: this.caller,
+      workspace: this.workspaceRoot ? path.resolve(this.workspaceRoot) : null,
+      traceId: `tr_${crypto.randomBytes(4).toString('hex')}`,
+    };
+
+    const route =
+      descriptor.transport === 'hybrid'
+        ? [...(descriptor.opRouting?.[op] || Object.keys(descriptor.transports || {}))]
+        : [descriptor.transport];
+
+    let lastErr: SpiError = { code: 'UNAVAILABLE', message: `No usable transport for op "${op}"` };
+    for (const kind of route) {
+      const driver = this.transports.get(kind);
+      if (!driver) {
+        lastErr = { code: 'UNAVAILABLE', message: `No transport driver registered for "${kind}"` };
+        continue;
+      }
+      if (driver.requiresStrictPermissions && file && permissions && !permissions.ok) {
+        lastErr = { code: 'PERMISSION_DENIED', message: permissions.reason || 'invalid descriptor permissions' };
+        continue;
+      }
+      const cfg = driver.extractConfig(descriptor);
+      if (cfg === null || cfg === undefined) {
+        lastErr = { code: 'UNAVAILABLE', message: `${kind} transport not configured` };
+        continue;
+      }
+      const defaultTimeoutMs =
+        kind === 'ipc' ? this.config.timeouts.ipcMs : kind === 'state' ? this.config.timeouts.stateMs : this.config.timeouts.execMs;
+
+      const out = await driver.invoke<TResult>({
+        descriptor,
+        config: cfg,
+        op,
+        params,
+        context,
+        env: this.env,
+        defaultTimeoutMs,
+      });
+
+      if (out.ok) {
+        if (kind === 'state' && out.meta?.stale && route.length > 1) {
+          const fresherIdx = route.indexOf(kind) + 1;
+          if (fresherIdx < route.length) continue;
+        }
+        return out;
+      }
+      lastErr = out.error || lastErr;
+      if (lastErr.code === 'INVALID_PARAMS') break;
+    }
+    return { ok: false, error: lastErr };
+  }
+
+  resolveCandidates(
+    contractId: string,
+    { requiredFeatures = [], contractRange = null, includePrerelease = false, cardinality = 'singleton' }: ResolveOptions = {},
+  ): ResolutionPlan {
+    assertValidContractId(contractId);
+    if (contractRange && !isValidSemverRange(contractRange)) {
+      throw new Error(`Invalid SemVer contractRange "${contractRange}"`);
+    }
+    const trace: ResolutionCandidateTrace[] = [];
+    const envVar = contractToEnvVar(contractId);
+    const envRaw = this.env[envVar] ? String(this.env[envVar]).trim() : null;
+    const wsData = readWorkspaceBindings(this.workspaceRoot);
+    const wsBind = wsData?.bindings?.[contractId] || null;
+    const userBindings = readUserBindings({ env: this.env });
+    const userBind = userBindings.contracts?.[contractId] || null;
+
+    const activeRanges: Array<{ source: string; range: string }> = [];
+    if (contractRange) activeRanges.push({ source: 'consumer', range: contractRange });
+    if (wsBind?.contractRange && isValidSemverRange(wsBind.contractRange)) {
+      activeRanges.push({ source: 'workspace-binding', range: wsBind.contractRange });
+    }
+    if (userBind?.contractRange && isValidSemverRange(userBind.contractRange)) {
+      activeRanges.push({ source: 'user-binding', range: userBind.contractRange });
+    }
+
+    const checkRanges = (ver: string): { ok: true } | { ok: false; failedRange: string; source: string } => {
+      for (const r of activeRanges) {
+        if (!satisfiesSemver(ver, r.range, { includePrerelease })) {
+          return { ok: false, failedRange: r.range, source: r.source };
+        }
+      }
+      return { ok: true };
+    };
+
+    // Tier 1: Programmatic injected DI
+    const inj = this.injected[contractId];
+    if (inj) {
+      const list = Array.isArray(inj) ? inj : [inj];
+      const normalized: SelectedInjectedCandidate[] = [];
+      for (let idx = 0; idx < list.length; idx += 1) {
+        const p = list[idx];
+        if (!p) continue;
+        const ver = p.contractVersion || channelToDefaultVersion(contractId) || '1.0.0';
+        const id = p.id || `injected-${idx}`;
+        const rangeRes = checkRanges(ver);
+        if (!rangeRes.ok) {
+          trace.push({
+            id,
+            status: 'skipped',
+            tier: 'injected',
+            reason: 'version-mismatch',
+            detail: `provider ${ver} does not satisfy ${rangeRes.failedRange} (${rangeRes.source})`,
+            contractVersion: ver,
+            transport: 'injected',
+          });
+          continue;
+        }
+        const item: SelectedInjectedCandidate = {
+          kind: 'injected',
+          id,
+          contractVersion: ver,
+          features: Array.isArray(p.features) ? p.features : [],
+          priority: Number(p.priority ?? 1000),
+          stage: p.stage || 'default',
+          invoke: p.invoke,
+        };
+        normalized.push(item);
+        trace.push({
+          id: item.id,
+          status: 'selected',
+          tier: 'injected',
+          transport: 'injected',
+          contractVersion: ver,
+          features: item.features,
+        });
+      }
+      return {
+        contract: contractId,
+        contractRange: contractRange || null,
+        cardinality,
+        tier: 'injected',
+        directive: normalized.map((x) => x.id).join(',') || 'none',
+        selected: cardinality === 'singleton' ? normalized.slice(0, 1) : normalized,
+        candidates: trace,
+      };
+    }
+
+    if (envRaw === 'builtin' || envRaw === 'disabled') {
+      return {
+        contract: contractId,
+        contractRange: contractRange || null,
+        cardinality,
+        tier: 'env',
+        directive: envRaw,
+        selected: [],
+        candidates: [{ id: envRaw, status: 'directive', tier: 'env', reason: `${envVar}=${envRaw}` }],
+      };
+    }
+
+    const disabledSet = new Set<string>([...(userBind?.disabled || []), ...(wsBind?.disabled || [])]);
+    const discovered = listProviders(contractId, { env: this.env, transports: this.transports });
+    const eligible: SelectedRegistryCandidate[] = [];
+
+    for (const entry of discovered) {
+      const { descriptor, permissions, health } = entry;
+      const explicitVer = descriptor.contractVersion ? String(descriptor.contractVersion).trim() : null;
+      const effectiveVer = explicitVer || channelToDefaultVersion(contractId) || '1.0.0';
+
+      if (explicitVer && (!isValidSemver(explicitVer) || !contractVersionMatchesChannel(contractId, explicitVer))) {
+        trace.push({
+          id: descriptor.id,
+          status: 'skipped',
+          reason: 'invalid-contract-version',
+          detail: `contractVersion "${explicitVer}" does not match channel "${contractId}"`,
+          contractVersion: explicitVer,
+          transport: descriptor.transport,
+        });
+        continue;
+      }
+      if (descriptor.enabled === false) {
+        trace.push({ id: descriptor.id, status: 'skipped', reason: 'disabled-in-descriptor', contractVersion: effectiveVer, transport: descriptor.transport });
+        continue;
+      }
+      if (disabledSet.has(descriptor.id)) {
+        trace.push({ id: descriptor.id, status: 'skipped', reason: 'disabled-by-binding', contractVersion: effectiveVer, transport: descriptor.transport });
+        continue;
+      }
+      const driver = this.transports.get(descriptor.transport);
+      const needsStrictPerms = descriptor.transport === 'hybrid' || Boolean(driver?.requiresStrictPermissions);
+      if (!permissions.ok && needsStrictPerms) {
+        trace.push({ id: descriptor.id, status: 'skipped', reason: permissions.reason, contractVersion: effectiveVer, transport: descriptor.transport });
+        continue;
+      }
+      if (!health.ok) {
+        trace.push({ id: descriptor.id, status: 'skipped', reason: health.status, detail: health.reason, contractVersion: effectiveVer, transport: descriptor.transport });
+        continue;
+      }
+      if (this.circuitBreaker.isOpen(contractId, descriptor.id)) {
+        trace.push({ id: descriptor.id, status: 'skipped', reason: 'circuit-open', contractVersion: effectiveVer, transport: descriptor.transport });
+        continue;
+      }
+      const rangeRes = checkRanges(effectiveVer);
+      if (!rangeRes.ok) {
+        trace.push({
+          id: descriptor.id,
+          status: 'skipped',
+          reason: 'version-mismatch',
+          detail: `provider ${effectiveVer} does not satisfy ${rangeRes.failedRange} (${rangeRes.source})`,
+          contractVersion: effectiveVer,
+          transport: descriptor.transport,
+        });
+        continue;
+      }
+      const missing = requiredFeatures.filter((f) => !(descriptor.features || []).includes(f));
+      if (missing.length > 0) {
+        trace.push({ id: descriptor.id, status: 'skipped', reason: 'missing-feature', detail: missing.join(', '), contractVersion: effectiveVer, transport: descriptor.transport });
+        continue;
+      }
+
+      eligible.push({ kind: 'registry', contractVersion: effectiveVer, ...entry });
+      trace.push({
+        id: descriptor.id,
+        status: 'eligible',
+        contractVersion: effectiveVer,
+        priority: descriptor.priority,
+        stage: descriptor.stage,
+        transport: descriptor.transport,
+        features: descriptor.features || [],
+      });
+    }
+
+    eligible.sort((a, b) => {
+      const p = Number(b.descriptor.priority ?? 0) - Number(a.descriptor.priority ?? 0);
+      if (p !== 0) return p;
+      const v = compareSemver(b.contractVersion, a.contractVersion);
+      if (v !== 0) return v;
+      return String(a.id).localeCompare(String(b.id));
+    });
+
+    if (cardinality === 'singleton') {
+      if (envRaw) {
+        const hit = eligible.find((e) => e.id === envRaw);
+        if (hit) return { contract: contractId, contractRange: contractRange || null, cardinality, tier: 'env', directive: envRaw, selected: [hit], candidates: trace };
+      }
+      if (wsBind) {
+        const pref = Array.isArray(wsBind.preferred) ? wsBind.preferred : wsBind.provider ? [wsBind.provider] : [];
+        for (const id of pref) {
+          if (id === 'builtin' || id === 'disabled') {
+            return { contract: contractId, contractRange: contractRange || null, cardinality, tier: 'workspace', directive: id, selected: [], candidates: trace };
+          }
+          const hit = eligible.find((e) => e.id === id);
+          if (hit) return { contract: contractId, contractRange: contractRange || null, cardinality, tier: 'workspace', directive: id, selected: [hit], candidates: trace };
+        }
+      }
+      if (userBind?.provider) {
+        if (userBind.provider === 'builtin' || userBind.provider === 'disabled') {
+          return { contract: contractId, contractRange: contractRange || null, cardinality, tier: 'user-binding', directive: userBind.provider, selected: [], candidates: trace };
+        }
+        const hit = eligible.find((e) => e.id === userBind.provider);
+        if (hit) return { contract: contractId, contractRange: contractRange || null, cardinality, tier: 'user-binding', directive: userBind.provider, selected: [hit], candidates: trace };
+      }
+      if (eligible[0]) {
+        return { contract: contractId, contractRange: contractRange || null, cardinality, tier: 'auto-priority', directive: eligible[0].id, selected: [eligible[0]], candidates: trace };
+      }
+      return { contract: contractId, contractRange: contractRange || null, cardinality, tier: 'fallback', directive: 'builtin', selected: [], candidates: trace };
+    }
+
+    const explicitOrder = envRaw
+      ? envRaw.split(',').map((s) => s.trim()).filter(Boolean)
+      : Array.isArray(wsBind?.order) && wsBind.order.length > 0
+        ? wsBind.order
+        : Array.isArray(userBind?.order) && userBind.order.length > 0
+          ? userBind.order
+          : null;
+
+    let ordered: SelectedCandidate[] = [...eligible];
+    let tier: ResolutionTier = 'auto-priority';
+    if (explicitOrder) {
+      tier = envRaw ? 'env' : wsBind?.order?.length ? 'workspace' : 'user-binding';
+      const byId = new Map(eligible.map((e) => [e.id, e]));
+      const pinned = explicitOrder.map((id) => byId.get(id)).filter((e): e is SelectedRegistryCandidate => Boolean(e));
+      const pinnedIds = new Set(pinned.map((e) => e.id));
+      const rest = eligible.filter((e) => !pinnedIds.has(e.id));
+      ordered = [...pinned, ...rest];
+    }
+
+    return {
+      contract: contractId,
+      contractRange: contractRange || null,
+      cardinality,
+      tier: ordered.length > 0 ? tier : 'fallback',
+      directive: ordered.map((e) => e.id).join(',') || 'none',
+      selected: ordered,
+      candidates: trace,
+    };
+  }
+
+  private async runCandidate<TResult>(
+    contractId: string,
+    candidate: SelectedCandidate,
+    op: string,
+    params: Record<string, unknown>,
+  ): Promise<TransportInvokeResult<TResult> & { provider: string }> {
+    const mwCtx: InvocationMiddlewareContext = {
+      contract: contractId,
+      providerId: candidate.id,
+      contractVersion: candidate.contractVersion,
+      op,
+      params,
+    };
+
+    const coreExec = async (): Promise<TransportInvokeResult<TResult> & { provider: string }> => {
+      if (candidate.kind === 'injected') {
+        const started = Date.now();
+        try {
+          const result = (await candidate.invoke(op, params)) as TResult;
+          return { ok: true, provider: candidate.id, transport: 'injected', result, meta: { durationMs: Date.now() - started } };
+        } catch (err) {
+          return {
+            ok: false,
+            provider: candidate.id,
+            transport: 'injected',
+            error: { code: 'INTERNAL', message: err instanceof Error ? err.message : String(err) },
+          };
+        }
+      }
+      const res = await this.invokeDescriptor<TResult>(candidate, op, params);
+      return { ...res, provider: candidate.id };
+    };
+
+    const chain: SpiInvocationMiddleware[] =
+      candidate.kind === 'registry' ? [...this.middlewares, this.circuitBreaker] : [...this.middlewares];
+
+    let dispatch = coreExec;
+    for (let i = chain.length - 1; i >= 0; i -= 1) {
+      const mw = chain[i];
+      if (!mw) continue;
+      const next = dispatch;
+      dispatch = () => mw.around<TResult>(mwCtx, next);
+    }
+    return dispatch();
+  }
+
+  async invokeSingleton<
+    K extends keyof TRegistry & string,
+    TOp extends keyof TRegistry[K]['operations'] & string,
+  >(
+    contractId: K,
+    op: TOp,
+    params?: TRegistry[K]['operations'][TOp]['params'],
+    opts?: SingletonInvokeOptions<TRegistry[K]['operations'][TOp]['result']>,
+  ): Promise<SingletonInvocationResult<TRegistry[K]['operations'][TOp]['result']>>;
+  async invokeSingleton<TResult = unknown>(
+    contractId: string,
+    op: string,
+    params?: Record<string, unknown>,
+    opts?: SingletonInvokeOptions<TResult>,
+  ): Promise<SingletonInvocationResult<TResult>>;
+  async invokeSingleton<TResult = unknown>(
+    contractId: string,
+    op: string,
+    params: Record<string, unknown> = {},
+    {
+      requiredFeatures = [],
+      contractRange = null,
+      includePrerelease = false,
+      fallback,
+      failMode = 'fail-open',
+    }: SingletonInvokeOptions<TResult> = {},
+  ): Promise<SingletonInvocationResult<TResult>> {
+    const plan = this.resolveCandidates(contractId, { requiredFeatures, contractRange, includePrerelease, cardinality: 'singleton' });
+    if (plan.directive === 'disabled') {
+      return { ok: false, disabled: true, provider: null, tier: plan.tier, error: { code: 'UNAVAILABLE', message: 'Contract disabled by binding' } };
+    }
+    const winner = plan.selected[0];
+    if (winner) {
+      const res = await this.runCandidate<TResult>(contractId, winner, op, params);
+      if (res.ok) {
+        return {
+          ok: true,
+          provider: winner.id,
+          contractVersion: winner.contractVersion || channelToDefaultVersion(contractId),
+          tier: plan.tier,
+          transport: res.transport,
+          features: winner.kind === 'injected' ? winner.features : winner.descriptor.features || [],
+          result: res.result,
+          meta: res.meta || {},
+        };
+      }
+      if (failMode === 'fail-closed' || !fallback) {
+        return { ok: false, provider: winner.id, tier: plan.tier, error: res.error };
+      }
+      const fb = await fallback(op, params, { reason: 'provider-error', error: res.error, failedProvider: winner.id });
+      return {
+        ok: true,
+        provider: 'builtin-fallback',
+        tier: 'fallback',
+        transport: 'builtin',
+        degradedFrom: winner.id,
+        warning: res.error?.message || 'provider failed',
+        result: fb,
+      };
+    }
+
+    if (fallback) {
+      const fb = await fallback(op, params, { reason: 'no-provider' });
+      return { ok: true, provider: 'builtin-fallback', tier: plan.tier, transport: 'builtin', result: fb };
+    }
+    return {
+      ok: false,
+      provider: null,
+      tier: plan.tier,
+      error: { code: 'UNAVAILABLE', message: `No provider registered for ${contractId}` },
+    };
+  }
+
+  async invokeCollection<
+    K extends keyof TRegistry & string,
+    TOp extends keyof TRegistry[K]['operations'] & string,
+  >(
+    contractId: K,
+    op: TOp,
+    params?: TRegistry[K]['operations'][TOp]['params'],
+    opts?: CollectionInvokeOptions,
+  ): Promise<CollectionInvocationResult<TRegistry[K]['operations'][TOp]['result']>>;
+  async invokeCollection<TResult = unknown>(
+    contractId: string,
+    op: string,
+    params?: Record<string, unknown>,
+    opts?: CollectionInvokeOptions,
+  ): Promise<CollectionInvocationResult<TResult>>;
+  async invokeCollection<TResult = unknown>(
+    contractId: string,
+    op: string,
+    params: Record<string, unknown> = {},
+    { requiredFeatures = [], contractRange = null, includePrerelease = false }: CollectionInvokeOptions = {},
+  ): Promise<CollectionInvocationResult<TResult>> {
+    const plan = this.resolveCandidates(contractId, { requiredFeatures, contractRange, includePrerelease, cardinality: 'collection' });
+    if (plan.directive === 'disabled') {
+      return { ok: true, contract: contractId, disabled: true, tier: plan.tier, results: [], errors: [] };
+    }
+    const settled: CollectionInvocationItem<TResult>[] = await Promise.all(
+      plan.selected.map(async (entry) => {
+        const res = await this.runCandidate<TResult>(contractId, entry, op, params);
+        return {
+          provider: entry.id,
+          transport: res.transport || (entry.kind === 'registry' ? entry.descriptor.transport : 'injected'),
+          ok: res.ok,
+          result: res.result,
+          error: res.error,
+          meta: res.meta,
+        };
+      }),
+    );
+    return {
+      ok: true,
+      contract: contractId,
+      tier: plan.tier,
+      results: settled.filter((r) => r.ok),
+      errors: settled.filter((r) => !r.ok),
+    };
+  }
+
+  async invokePipeline<
+    K extends keyof TRegistry & string,
+    TOp extends keyof TRegistry[K]['operations'] & string,
+  >(
+    contractId: K,
+    op: TOp,
+    params?: TRegistry[K]['operations'][TOp]['params'],
+    opts?: PipelineInvokeOptions<TRegistry[K]['operations'][TOp]['result']>,
+  ): Promise<PipelineInvocationResult<TRegistry[K]['operations'][TOp]['result']>>;
+  async invokePipeline<TResult = unknown>(
+    contractId: string,
+    op: string,
+    params?: Record<string, unknown>,
+    opts?: PipelineInvokeOptions<TResult>,
+  ): Promise<PipelineInvocationResult<TResult>>;
+  async invokePipeline<TResult = unknown>(
+    contractId: string,
+    op: string,
+    params: Record<string, unknown> = {},
+    {
+      policy = 'fail-fast-deny',
+      failMode = 'fail-closed',
+      requiredFeatures = [],
+      contractRange = null,
+      includePrerelease = false,
+      fallback,
+    }: PipelineInvokeOptions<TResult> = {},
+  ): Promise<PipelineInvocationResult<TResult>> {
+    const plan = this.resolveCandidates(contractId, { requiredFeatures, contractRange, includePrerelease, cardinality: 'pipeline' });
+    if (plan.directive === 'disabled') {
+      return { ok: true, contract: contractId, disabled: true, stages: [], verdict: { decision: 'allow' } };
+    }
+    if (plan.selected.length === 0 && fallback) {
+      const fb = await fallback(op, params, { reason: 'no-provider' });
+      return {
+        ok: true,
+        contract: contractId,
+        tier: 'fallback',
+        stages: [{ provider: 'builtin-fallback', ok: true, result: fb }],
+        verdict: fb,
+        payload: (fb as Record<string, unknown> | undefined)?.payload,
+      };
+    }
+
+    const strategy = this.strategies.get(policy);
+    if (!strategy) {
+      return {
+        ok: false,
+        contract: contractId,
+        tier: plan.tier,
+        stages: [],
+        error: { code: 'INVALID_REQUEST', message: `Unknown pipeline policy "${policy}" (registered: ${this.strategies.policies().join(', ')})` },
+      };
+    }
+
+    const byId = new Map(plan.selected.map((c) => [c.id, c]));
+    return strategy.execute({
+      contract: contractId,
+      tier: plan.tier,
+      op,
+      params,
+      failMode,
+      candidates: plan.selected,
+      runStage: (cand, stageParams) => {
+        const entry = byId.get(cand.id)!;
+        return this.runCandidate<TResult>(contractId, entry, op, stageParams);
+      },
+    });
+  }
+
+  explain(
+    contractId: string,
+    { cardinality = 'singleton', requiredFeatures = [], contractRange = null, includePrerelease = false }: ResolveOptions = {},
+  ): ExplainReport {
+    const plan = this.resolveCandidates(contractId, { cardinality, requiredFeatures, contractRange, includePrerelease });
+    return {
+      ok: true,
+      contract: contractId,
+      contractRange: contractRange || null,
+      cardinality,
+      spiHome: resolveSpiHome(this.env),
+      workspaceRoot: this.workspaceRoot ? path.resolve(this.workspaceRoot) : null,
+      winningTier: plan.tier,
+      directive: plan.directive,
+      winners: plan.selected.map((s) => ({
+        id: s.id,
+        contractVersion: s.contractVersion || channelToDefaultVersion(contractId),
+        transport: s.kind === 'injected' ? 'injected' : s.descriptor.transport,
+        features: s.kind === 'injected' ? s.features : s.descriptor.features || [],
+        priority: s.kind === 'injected' ? s.priority : Number(s.descriptor.priority ?? 100),
+        stage: s.kind === 'injected' ? s.stage : s.descriptor.stage || 'default',
+      })),
+      candidates: plan.candidates,
+    };
+  }
+}
+
+export class SpiContainerBuilder<TRegistry extends ContractRegistryMap<TRegistry> = SpiContractRegistry> {
+  private env: NodeJS.ProcessEnv = process.env;
+  private workspaceRoot: string | null = null;
+  private caller = 'harness-spi@0.4.0';
+  private readonly transports = TransportRegistry.createDefault();
+  private readonly strategies = PipelineStrategyRegistry.createDefault();
+  private readonly middlewares: SpiInvocationMiddleware[] = [];
+  private readonly injected: Record<string, InjectedProvider<any> | readonly InjectedProvider<any>[]> = {};
+
+  withEnv(env: NodeJS.ProcessEnv): this {
+    this.env = env;
+    return this;
+  }
+
+  withWorkspace(workspaceRoot: string | null): this {
+    this.workspaceRoot = workspaceRoot;
+    return this;
+  }
+
+  withCaller(caller: string): this {
+    this.caller = caller;
+    return this;
+  }
+
+  withTransport<TConfig>(transport: SpiTransport<TConfig>): this {
+    this.transports.register(transport);
+    return this;
+  }
+
+  withPipelineStrategy<TResult>(strategy: SpiPipelineStrategy<TResult>): this {
+    this.strategies.register(strategy);
+    return this;
+  }
+
+  withMiddleware(middleware: SpiInvocationMiddleware): this {
+    this.middlewares.push(middleware);
+    return this;
+  }
+
+  inject<K extends keyof TRegistry & string>(
+    contractId: K,
+    provider: InjectedProvider<TRegistry[K]> | readonly InjectedProvider<TRegistry[K]>[],
+  ): this;
+  inject(contractId: string, provider: InjectedProvider<any> | readonly InjectedProvider<any>[]): this;
+  inject(contractId: string, provider: InjectedProvider<any> | readonly InjectedProvider<any>[]): this {
+    this.injected[contractId] = provider;
+    return this;
+  }
+
+  build(): SpiContainer<TRegistry> {
+    return new SpiContainer<TRegistry>({
+      env: this.env,
+      workspaceRoot: this.workspaceRoot,
+      caller: this.caller,
+      transports: this.transports,
+      strategies: this.strategies,
+      middlewares: this.middlewares,
+      injected: this.injected,
+    });
+  }
+}
+
+// Backward-compatible functional factory backed directly by SpiContainer<TRegistry>.
+export function createSpiContainer<TRegistry extends ContractRegistryMap<TRegistry> = SpiContractRegistry>(
+  options: SpiContainerOptions<TRegistry> = {},
+): SpiContainer<TRegistry> {
+  return new SpiContainer<TRegistry>(options);
+}

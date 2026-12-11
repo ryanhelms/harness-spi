@@ -1,0 +1,1078 @@
+// Ultra-Thin Harness SPI SDK MCP Server + SEP-1865 MCP Apps Visual Studio (ui://harness-spi/studio.html).
+// STRICT ARCHITECTURE INVARIANT:
+// Every MCP tool and data resource MUST execute scripts/harness-spi.mts via CLI subprocess (`MCP -> CLI -> Resolved Contract URI`).
+// This module intentionally imports ZERO runtime, container, validator, or catalog modules directly.
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
+
+const PLUGIN_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const CLI_ENTRY = path.join(PLUGIN_ROOT, 'scripts', 'harness-spi.mts');
+const PKG = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'package.json'), 'utf8')) as { version: string };
+const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const;
+
+export const STUDIO_RESOURCE_URI = 'ui://harness-spi/studio.html';
+export const MCP_APP_MIME = 'text/html;profile=mcp-app';
+
+const INLINE_UI = { ui: { resourceUri: STUDIO_RESOURCE_URI } };
+const STUDIO_PANE_UI = {
+  ui: { resourceUri: STUDIO_RESOURCE_URI },
+  'com.google.antigravity/ui': {
+    entrypoints: [
+      { type: 'aux_pane', title: 'Harness SPI Studio' },
+      { type: 'global', title: 'Harness SPI Studio' },
+    ],
+  },
+};
+const APP_ONLY_META = { ui: { visibility: ['app'] } };
+
+interface McpToolDef {
+  readonly name: string;
+  readonly title?: string;
+  readonly description: string;
+  readonly _meta?: Record<string, unknown>;
+  readonly inputSchema: Record<string, unknown>;
+  readonly handler: (args: Record<string, any>) => Promise<Record<string, any>>;
+}
+
+export interface JsonRpcRequest {
+  readonly jsonrpc?: string;
+  readonly id?: string | number | null;
+  readonly method?: string;
+  readonly params?: Record<string, any>;
+}
+
+function loadStudioHtml(env: NodeJS.ProcessEnv = process.env): string {
+  const overridePath = env.HARNESS_SPI_STUDIO_HTML;
+  const target = overridePath ? path.resolve(overridePath) : path.join(PLUGIN_ROOT, 'assets', 'studio.html');
+  if (!fs.existsSync(target)) {
+    return '<!doctype html><html><body><h2>Harness SPI Studio</h2><p>Run npm run build:studio to generate studio.html.</p></body></html>';
+  }
+  return fs.readFileSync(target, 'utf8');
+}
+
+function pushFlag(argv: string[], name: string, value: unknown): void {
+  if (value === undefined || value === null || value === '') return;
+  if (typeof value === 'boolean') {
+    if (value) argv.push(`--${name}`);
+    return;
+  }
+  argv.push(`--${name}=${String(value)}`);
+}
+
+// Strict CLI subprocess executor backing 100% of MCP operations.
+export function invokeCli(
+  argv: string[],
+  { env = process.env, cwd = process.cwd(), timeoutMs = 30_000 }: { readonly env?: NodeJS.ProcessEnv; readonly cwd?: string; readonly timeoutMs?: number } = {},
+): Promise<Record<string, any>> {
+  return new Promise((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const finish = (val: Record<string, any>) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(val);
+    };
+
+    const child = spawn(process.execPath, [CLI_ENTRY, ...argv], {
+      cwd,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      shell: false,
+    });
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      finish({ ok: false, error: `harness-spi CLI timed out after ${timeoutMs}ms`, cliArgv: argv });
+    }, timeoutMs);
+
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8');
+    });
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8');
+    });
+    child.on('error', (err: Error) => {
+      finish({ ok: false, error: `Failed to execute harness-spi CLI: ${err.message}`, cliArgv: argv });
+    });
+    child.on('close', (code: number | null) => {
+      const outTrim = stdout.trim();
+      if (outTrim) {
+        try {
+          finish(JSON.parse(outTrim) as Record<string, any>);
+          return;
+        } catch {
+          // fall through to stderr / raw error
+        }
+      }
+      const errTrim = stderr.trim();
+      if (errTrim) {
+        try {
+          finish(JSON.parse(errTrim) as Record<string, any>);
+          return;
+        } catch {
+          finish({ ok: false, error: errTrim, exitCode: code, cliArgv: argv });
+          return;
+        }
+      }
+      finish({ ok: code === 0, exitCode: code, error: code === 0 ? undefined : `CLI exited with code ${code}`, cliArgv: argv });
+    });
+  });
+}
+
+function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
+  const run = (argv: string[]) => invokeCli(argv, { env, cwd: defaultCwd });
+
+  return [
+    // --- Studio & Discovery ---
+    {
+      name: 'spi_open_studio',
+      title: 'Harness SPI Studio',
+      description:
+        'Open the interactive Harness SPI Visual Studio (Contract & Base-Object Explorer, Live IoC Graph Visualizer, Visual Plugin Constructor, and TCK Runner). All arguments are optional.',
+      _meta: STUDIO_PANE_UI,
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          tab: { type: 'string', enum: ['explorer', 'graph', 'constructor', 'tck'], description: 'Initial Studio tab.' },
+          contract: { type: 'string', description: 'Optional contract ID to focus.' },
+          workspace: { type: 'string', description: 'Optional workspace path.' },
+        },
+      },
+      handler: async (a) => {
+        const provArgs = ['providers', 'list'];
+        pushFlag(provArgs, 'workspace', a.workspace);
+        const exArgs = ['explain'];
+        if (a.contract) exArgs.push(a.contract);
+        pushFlag(exArgs, 'workspace', a.workspace);
+        const [catalog, providers, explain] = await Promise.all([
+          run(['catalog', 'discover']),
+          run(provArgs),
+          run(exArgs),
+        ]);
+        return {
+          view: a.tab || 'explorer',
+          focusContract: a.contract || catalog.contracts?.[0]?.id || 'harness-discovery@1',
+          catalog,
+          providers,
+          explain,
+        };
+      },
+    },
+    {
+      name: 'spi_catalog_discover',
+      title: 'Discover Harness SPI Catalog',
+      description:
+        'Discover configured HTTP and/or local Harness SPI framework catalogs (/.well-known/harness-spi.json), listing available contracts, base objects, design patterns, and SHA-256 integrity status.',
+      _meta: INLINE_UI,
+      inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+      handler: async () => ({
+        view: 'explorer',
+        catalog: await run(['catalog', 'discover']),
+      }),
+    },
+    {
+      name: 'spi_search',
+      title: 'Search Harness SPI Framework',
+      description:
+        'AI-optimized hybrid semantic + faceted BM25 search across contracts, polyglot base objects, design patterns, schemas, templates, and TCK suites.',
+      _meta: INLINE_UI,
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          q: { type: 'string', description: 'Search query (e.g. "harness discovery", "policy guard pipeline", "python exec provider").' },
+          kind: { type: 'string', enum: ['contract', 'base-object', 'pattern', 'schema', 'tck', 'template'] },
+          cardinality: { type: 'string', enum: ['singleton', 'collection', 'pipeline', 'pubsub'] },
+          transport: { type: 'string', enum: ['static', 'state', 'exec', 'ipc', 'hybrid', 'injected'] },
+          lang: { type: 'string', enum: ['esm', 'ts', 'python', 'go', 'bash', 'json'] },
+          feature: { type: 'string' },
+          tag: { type: 'string' },
+          max_tokens: { type: 'integer' },
+          limit: { type: 'integer' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['search'];
+        pushFlag(argv, 'q', a.q || '');
+        pushFlag(argv, 'kind', a.kind);
+        pushFlag(argv, 'cardinality', a.cardinality);
+        pushFlag(argv, 'transport', a.transport);
+        pushFlag(argv, 'lang', a.lang);
+        pushFlag(argv, 'feature', a.feature);
+        pushFlag(argv, 'tag', a.tag);
+        pushFlag(argv, 'max-tokens', a.max_tokens);
+        pushFlag(argv, 'limit', a.limit);
+        return { view: 'explorer', search: await run(argv) };
+      },
+    },
+
+    // --- URI-Driven Contract Retrieval & Inspection ---
+    {
+      name: 'spi_contract_resolve',
+      title: 'Resolve Contract URI',
+      description:
+        'Resolve any contract ID or URI (core, @org, reverse-DNS domain, local/*, spi://, https://, file://) to its authoritative local or remote contract, TCK, and versions URIs.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['contract'],
+        properties: {
+          contract: { type: 'string', description: 'Contract ID or URI (e.g. "harness-discovery@1", "acme.com/ticket@1", "local/draft@0.1", "https://...", "file://...").' },
+          version: { type: 'string' },
+          range: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['contract', 'resolve', a.contract];
+        pushFlag(argv, 'version', a.version);
+        pushFlag(argv, 'range', a.range);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_contract_get',
+      title: 'Get Harness SPI Contract',
+      description:
+        'Fetch a normative Harness SPI contract strictly from the authoritative local or remote location resolved by its contract URI. Supports channel IDs, domain/local namespaces, direct https:///file:// URIs, exact SemVer, or SemVer ranges.',
+      _meta: INLINE_UI,
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['contract'],
+        properties: {
+          contract: { type: 'string', description: 'Contract ID, versioned ref, or direct URI (https://, file://, spi://).' },
+          version: { type: 'string', description: 'Optional exact immutable SemVer revision (e.g. "1.0.0").' },
+          range: { type: 'string', description: 'Optional SemVer range to resolve highest compatible revision (e.g. "^1.0.0").' },
+          fields: { type: 'string', description: 'Optional comma-separated field projection.' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['contract', 'get', a.contract];
+        pushFlag(argv, 'version', a.version);
+        pushFlag(argv, 'range', a.range);
+        pushFlag(argv, 'fields', a.fields);
+        return { view: 'explorer', focusContract: a.contract, ...(await run(argv)) };
+      },
+    },
+    {
+      name: 'spi_contract_versions',
+      title: 'List Contract SemVer Revisions',
+      description:
+        'List all published immutable SemVer revisions from the authoritative local or remote versions URI of a contract channel.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['contract'],
+        properties: {
+          contract: { type: 'string', description: 'Contract channel ID or URI.' },
+        },
+      },
+      handler: async (a) => run(['contract', 'versions', a.contract]),
+    },
+
+    // --- Framework Schemas, Patterns, Templates & Base Objects ---
+    {
+      name: 'spi_schemas_list',
+      title: 'List SPI JSON Schemas',
+      description: 'List all canonical Harness SPI JSON Schemas available in the framework catalog.',
+      inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+      handler: async () => run(['schemas', 'list']),
+    },
+    {
+      name: 'spi_schemas_get',
+      title: 'Get SPI JSON Schema',
+      description: 'Fetch a canonical Harness SPI JSON Schema (provider-descriptor, bindings, workspace-bindings, capabilities, wire-envelope, event-envelope, subscription, suppression).',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['id'],
+        properties: { id: { type: 'string' } },
+      },
+      handler: async (a) => run(['schemas', 'get', a.id]),
+    },
+    {
+      name: 'spi_patterns_list',
+      title: 'List SPI Pluggability Patterns',
+      description: 'List all standard Harness SPI architectural pluggability patterns.',
+      inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+      handler: async () => run(['patterns', 'list']),
+    },
+    {
+      name: 'spi_patterns_get',
+      title: 'Get SPI Pluggability Pattern',
+      description: 'Fetch detailed guidance for a Harness SPI pluggability pattern (singleton-di, collection-extension, pipeline-middleware, contract-pubsub, polyglot-ipc).',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['id'],
+        properties: { id: { type: 'string' } },
+      },
+      handler: async (a) => run(['patterns', 'get', a.id]),
+    },
+    {
+      name: 'spi_templates_list',
+      title: 'List SPI Plugin Templates',
+      description: 'List available plugin construction templates (provider, consumer, extension-contributor, pipeline-guard).',
+      inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+      handler: async () => run(['templates', 'list']),
+    },
+    {
+      name: 'spi_templates_get',
+      title: 'Get SPI Plugin Template',
+      description: 'Fetch a specific plugin construction template from the framework catalog.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['id'],
+        properties: { id: { type: 'string' } },
+      },
+      handler: async (a) => run(['templates', 'get', a.id]),
+    },
+    {
+      name: 'spi_base_objects_list',
+      title: 'List SPI Base Objects',
+      description: 'List all canonical reusable polyglot base objects in the Harness SPI catalog.',
+      inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+      handler: async () => run(['base-objects', 'list']),
+    },
+    {
+      name: 'spi_base_objects',
+      title: 'Get Harness SPI Base Objects',
+      description:
+        'Fetch canonical reusable base objects (spi-container-lite, spi-container-full, singleton-consumer, singleton-provider, collection-extension, pipeline-middleware, event-pubsub, wire-codec) filtered by language.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['id'],
+        properties: {
+          id: { type: 'string', description: 'Base object ID.' },
+          lang: { type: 'string', description: 'Optional language filter (esm, ts, python, go, bash, json).' },
+          fields: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['base-objects', 'get', a.id];
+        pushFlag(argv, 'lang', a.lang);
+        pushFlag(argv, 'fields', a.fields);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_construct_plan',
+      title: 'Construct Plugin From Contract',
+      description:
+        'Synthesize a complete, contract-grounded plugin construction blueprint hydrated strictly from the contract URI + framework base objects.',
+      _meta: INLINE_UI,
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['contract'],
+        properties: {
+          contract: { type: 'string', description: 'Target contract channel, versioned ref, or URI.' },
+          version: { type: 'string', description: 'Optional exact SemVer revision to pin.' },
+          role: { type: 'string', enum: ['provider', 'consumer', 'extension-contributor', 'pipeline-guard'], description: 'Default "provider".' },
+          plugin_name: { type: 'string' },
+          provider_id: { type: 'string' },
+          lang: { type: 'string', enum: ['esm', 'ts', 'python', 'go', 'bash', 'json'], description: 'Default "esm".' },
+          transport: { type: 'string', enum: ['static', 'state', 'exec', 'ipc', 'hybrid'], description: 'Default "exec".' },
+          features: { type: 'array', items: { type: 'string' } },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['construct', 'plan', `--contract=${a.contract}`];
+        pushFlag(argv, 'version', a.version);
+        pushFlag(argv, 'role', a.role);
+        pushFlag(argv, 'plugin-name', a.plugin_name);
+        pushFlag(argv, 'provider-id', a.provider_id);
+        pushFlag(argv, 'lang', a.lang);
+        pushFlag(argv, 'transport', a.transport);
+        if (Array.isArray(a.features) && a.features.length > 0) pushFlag(argv, 'features', a.features.join(','));
+        return { view: 'constructor', ...(await run(argv)) };
+      },
+    },
+
+    // --- Comprehensive Validation Tools ---
+    {
+      name: 'spi_contract_validate',
+      title: 'Validate SPI Contract & TCK',
+      description:
+        'Deep-validate any local or remote contract + companion TCK (resolved from its URI or path) for Option C channel/SemVer rules, JSON Schemas, feature consistency, security failMode, and TCK assertions.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['target'],
+        properties: {
+          target: { type: 'string', description: 'Local path, file:// URI, https:// URI, or contract channel ID.' },
+          version: { type: 'string', description: 'Optional exact SemVer revision.' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['contract', 'validate', a.target];
+        pushFlag(argv, 'version', a.version);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_validate_descriptor',
+      title: 'Validate Provider Descriptor',
+      description:
+        'Validate a provider descriptor (file or JSON object) against provider-descriptor.schema.json, security permissions, health, and the target contract fetched from its authoritative URI.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          file: { type: 'string', description: 'Path to descriptor JSON file.' },
+          descriptor: { type: 'object', description: 'Inline provider descriptor JSON object.' },
+          check_contract: { type: 'boolean', description: 'Cross-check against resolved contract spec (default true).' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['validate', 'descriptor'];
+        if (a.file) argv.push(a.file);
+        if (a.descriptor) pushFlag(argv, 'json-input', JSON.stringify(a.descriptor));
+        if (a.check_contract === false) argv.push('--no-contract-check');
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_validate_capabilities',
+      title: 'Validate Plugin capabilities.json',
+      description:
+        'Validate a plugin capabilities.json manifest (or plugin directory) and cross-check every provides/consumes/subscribes entry against its authoritative URI-resolved contract.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['path'],
+        properties: {
+          path: { type: 'string', description: 'Path to plugin directory or capabilities.json.' },
+          check_contracts: { type: 'boolean', description: 'Cross-check all referenced contracts via URI resolution (default true).' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['validate', 'capabilities', a.path];
+        if (a.check_contracts === false) argv.push('--no-contract-check');
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_validate_envelope',
+      title: 'Validate Wire or Event Envelope',
+      description:
+        'Validate a Harness SPI wire request, wire response, or CloudEvents envelope against canonical schemas and the target contract operation/event schema resolved from its URI.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          file: { type: 'string' },
+          envelope: { type: 'object' },
+          kind: { type: 'string', enum: ['auto', 'request', 'response', 'event'] },
+          contract: { type: 'string', description: 'Optional contract ID or URI for response/payload schema validation.' },
+          op: { type: 'string', description: 'Optional operation name when validating a response envelope.' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['validate', 'envelope'];
+        if (a.file) argv.push(a.file);
+        if (a.envelope) pushFlag(argv, 'json-input', JSON.stringify(a.envelope));
+        pushFlag(argv, 'kind', a.kind);
+        pushFlag(argv, 'contract', a.contract);
+        pushFlag(argv, 'op', a.op);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_validate_bindings',
+      title: 'Validate SPI Bindings File',
+      description:
+        'Validate user ~/.config/harness-spi/bindings.json or workspace .harness-spi.json (enforcing untrusted-repo ID-only security and SemVer contractRange validity).',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          file: { type: 'string' },
+          scope: { type: 'string', enum: ['auto', 'user', 'workspace'] },
+          workspace: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['validate', 'bindings'];
+        if (a.file) argv.push(a.file);
+        pushFlag(argv, 'scope', a.scope);
+        pushFlag(argv, 'workspace', a.workspace);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_validate_plugin',
+      title: 'Validate Whole Plugin Repository',
+      description:
+        'Run end-to-end Harness SPI framework validation on a plugin directory: capabilities.json, resolved contracts, .harness-spi.json, registered descriptors, and optional live pinned TCK.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['dir'],
+        properties: {
+          dir: { type: 'string', description: 'Plugin repository directory path.' },
+          run_tck: { type: 'boolean', description: 'Also execute live pinned TCK suites for registered providers.' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['validate', 'plugin', a.dir];
+        if (a.run_tck) argv.push('--run-tck');
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_semver_check',
+      title: 'Check Option C SemVer Compatibility',
+      description:
+        'Evaluate SemVer 2.0.0 validity, compatibility epoch (@<major> / @0.<minor>), range satisfaction (with prerelease safety), channel match, and version comparison.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['version'],
+        properties: {
+          version: { type: 'string' },
+          range: { type: 'string' },
+          channel: { type: 'string' },
+          compare_to: { type: 'string' },
+          ref: { type: 'string' },
+          include_prerelease: { type: 'boolean' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['semver', 'check', a.version];
+        if (a.range) argv.push(a.range);
+        pushFlag(argv, 'channel', a.channel);
+        pushFlag(argv, 'compare-to', a.compare_to);
+        pushFlag(argv, 'ref', a.ref);
+        if (a.include_prerelease) argv.push('--include-prerelease');
+        return run(argv);
+      },
+    },
+
+    // --- Local IoC Registry, Bindings, TCK & Config ---
+    {
+      name: 'spi_providers_list',
+      title: 'List Live SPI Providers',
+      description: 'Inspect all registered providers, contractVersion, transports, features, health, permissions, and bindings in ~/.config/harness-spi/.',
+      _meta: INLINE_UI,
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          contract: { type: 'string' },
+          workspace: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['providers', 'list'];
+        pushFlag(argv, 'contract', a.contract);
+        pushFlag(argv, 'workspace', a.workspace);
+        return { view: 'graph', providers: await run(argv) };
+      },
+    },
+    {
+      name: 'spi_explain',
+      title: 'Explain IoC Resolution',
+      description: 'Show and visualize the 6-tier Harness SPI IoC resolution trace explaining which provider won and why every candidate was selected or skipped.',
+      _meta: INLINE_UI,
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          contract: { type: 'string' },
+          contract_range: { type: 'string', description: 'Optional SemVer range constraint (e.g. "^1.1.0", "~0.2.1").' },
+          include_prerelease: { type: 'boolean' },
+          cardinality: { type: 'string', enum: ['singleton', 'collection', 'pipeline'] },
+          workspace: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['explain'];
+        if (a.contract) argv.push(a.contract);
+        pushFlag(argv, 'range', a.contract_range);
+        if (a.include_prerelease) argv.push('--include-prerelease');
+        pushFlag(argv, 'cardinality', a.cardinality);
+        pushFlag(argv, 'workspace', a.workspace);
+        return { view: 'graph', explain: await run(argv) };
+      },
+    },
+    {
+      name: 'spi_bind',
+      title: 'Bind SPI Contract Provider',
+      description: 'Pin, constrain by SemVer range, reorder, or disable providers in user bindings (~/.config/harness-spi/bindings.json) or ID-only workspace bindings (.harness-spi.json).',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['contract'],
+        properties: {
+          contract: { type: 'string' },
+          provider: { type: 'string', description: 'Provider ID, "builtin", "disabled", or "auto" to unpin.' },
+          contract_range: { type: 'string', description: 'Optional SemVer range constraint (e.g. "^1.1.0") or "auto" to clear.' },
+          order: { type: 'array', items: { type: 'string' } },
+          disabled: { type: 'array', items: { type: 'string' } },
+          scope: { type: 'string', enum: ['user', 'workspace'] },
+          workspace: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['bind', a.contract];
+        if (a.provider) argv.push(a.provider);
+        pushFlag(argv, 'range', a.contract_range);
+        if (Array.isArray(a.order)) pushFlag(argv, 'order', a.order.join(','));
+        if (Array.isArray(a.disabled)) pushFlag(argv, 'disabled', a.disabled.join(','));
+        pushFlag(argv, 'scope', a.scope);
+        pushFlag(argv, 'workspace', a.workspace);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_tck_verify',
+      title: 'Verify Provider Against TCK',
+      description: 'Fetch the exact version-pinned conformance suite (tck.json) from the contract URI and execute all assertions against a registered provider or descriptor file.',
+      _meta: INLINE_UI,
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['contract'],
+        properties: {
+          contract: { type: 'string' },
+          provider: { type: 'string' },
+          contract_version: { type: 'string', description: 'Optional exact SemVer TCK revision override.' },
+          descriptor_path: { type: 'string' },
+          workspace: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['verify', a.contract];
+        if (a.provider) argv.push(a.provider);
+        pushFlag(argv, 'contract-version', a.contract_version);
+        pushFlag(argv, 'descriptor', a.descriptor_path);
+        pushFlag(argv, 'workspace', a.workspace);
+        return { view: 'tck', tck: await run(argv) };
+      },
+    },
+    {
+      name: 'spi_doctor',
+      title: 'Harness SPI Registry Doctor',
+      description: 'Audit permissions (0700/0600), stale provider descriptors, IPC sockets, and URI/catalog cache health.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: { prune: { type: 'boolean' } },
+      },
+      handler: async (a) => {
+        const argv = ['doctor'];
+        if (a.prune) argv.push('--prune');
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_config_get',
+      title: 'Get Harness SPI Config',
+      description: 'Read ~/.config/harness-spi/config.json (configured catalogs, domain resolvers, catalogMode, timeouts).',
+      inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+      handler: async () => run(['config', 'get']),
+    },
+    {
+      name: 'spi_config_catalog_add',
+      title: 'Add Custom Catalog or Domain Mirror',
+      description: 'Register an HTTPS or local file:// catalog or domain-specific mirror in ~/.config/harness-spi/config.json.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['id', 'source'],
+        properties: {
+          id: { type: 'string' },
+          source: { type: 'string', description: 'HTTPS /.well-known/harness-spi.json URL or file:// mirror URI.' },
+          priority: { type: 'integer' },
+          domains: { type: 'array', items: { type: 'string' } },
+          auth_token_env: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['config', 'catalog-add', `--id=${a.id}`, `--source=${a.source}`];
+        pushFlag(argv, 'priority', a.priority);
+        if (Array.isArray(a.domains) && a.domains.length > 0) pushFlag(argv, 'domains', a.domains.join(','));
+        pushFlag(argv, 'auth-token-env', a.auth_token_env);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_config_cache_clear',
+      title: 'Clear SPI Catalog & URI Cache',
+      description: 'Clear cached catalog and contract URI artifacts under ~/.config/harness-spi/cache/.',
+      inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+      handler: async () => run(['config', 'cache-clear']),
+    },
+
+    // --- Contract Authoring, Local Draft Install, Publishing & Federation ---
+    {
+      name: 'spi_contract_init',
+      title: 'Scaffold Custom SPI Contract',
+      description: 'Initialize a new custom Harness SPI contract (core, @org/name@1, domain/name@0.1, or local/name@0.1) with contract.json, companion tck.json, and README.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['contract'],
+        properties: {
+          contract: { type: 'string', description: 'Contract channel ID (e.g. "@acme/ticket-context@1", "acme.com/memory@0.1", "local/draft@0.1").' },
+          version: { type: 'string', description: 'Optional explicit SemVer version matching the channel epoch.' },
+          name: { type: 'string' },
+          cardinality: { type: 'string', enum: ['singleton', 'collection', 'pipeline'] },
+          fail_mode: { type: 'string', enum: ['fail-open', 'fail-closed'] },
+          summary: { type: 'string' },
+          dir: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['contract', 'init', a.contract];
+        pushFlag(argv, 'version', a.version);
+        pushFlag(argv, 'name', a.name);
+        pushFlag(argv, 'cardinality', a.cardinality);
+        pushFlag(argv, 'fail-mode', a.fail_mode);
+        pushFlag(argv, 'summary', a.summary);
+        pushFlag(argv, 'dir', a.dir);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_contract_lint',
+      title: 'Lint Custom SPI Contract',
+      description: 'Lint a contract directory, file, or URI against Harness SPI namespace, SemVer, schema, security fail-mode, and TCK coverage rules.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['path'],
+        properties: { path: { type: 'string' } },
+      },
+      handler: async (a) => run(['contract', 'lint', a.path]),
+    },
+    {
+      name: 'spi_contract_install_local',
+      title: 'Install Local Draft Contract',
+      description: 'Install a local/* draft contract and companion TCK into ~/.config/harness-spi/local-contracts/ (or workspace .harness-spi/contracts/) for local URI resolution.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['dir'],
+        properties: {
+          dir: { type: 'string' },
+          scope: { type: 'string', enum: ['user', 'workspace'] },
+          workspace: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['contract', 'install-local', a.dir];
+        pushFlag(argv, 'scope', a.scope);
+        pushFlag(argv, 'workspace', a.workspace);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_contract_diff',
+      title: 'SemVer Compatibility Diff',
+      description: 'Run automated breaking-change detection between an existing contract (local file, contract ID, or remote URI) and a new draft contract.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['old_path', 'new_path'],
+        properties: {
+          old_path: { type: 'string', description: 'Path, contract ID, or URI of the baseline contract.' },
+          new_path: { type: 'string', description: 'Path, contract ID, or URI of the candidate contract.' },
+        },
+      },
+      handler: async (a) => run(['contract', 'diff', a.old_path, a.new_path]),
+    },
+    {
+      name: 'spi_contract_publish',
+      title: 'Publish Contract to Registry',
+      description: 'Lint, SemVer-verify, and publish a community/org/domain contract revision to the Harness SPI Registry (defaults to https://harness-spi.helms.ai).',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['dir'],
+        properties: {
+          dir: { type: 'string' },
+          registry: { type: 'string' },
+          token_env: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['contract', 'publish', a.dir];
+        pushFlag(argv, 'registry', a.registry);
+        pushFlag(argv, 'token-env', a.token_env);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_federate_register',
+      title: 'Register Federated Catalog Domain',
+      description: 'Register and verify a self-hosted /.well-known/harness-spi.json domain with the central Harness SPI federated search index.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['url'],
+        properties: {
+          url: { type: 'string', description: 'HTTPS URL to /.well-known/harness-spi.json.' },
+          registry: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['federate', 'register', a.url];
+        pushFlag(argv, 'registry', a.registry);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_feed',
+      title: 'Harness SPI Registry Feed',
+      description: 'Fetch the live What’s New changelog feed (/v0.1/feed.json) of newly added and updated Core, Community, and Federated contracts.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: { registry: { type: 'string' } },
+      },
+      handler: async (a) => {
+        const argv = ['feed'];
+        pushFlag(argv, 'registry', a.registry);
+        return run(argv);
+      },
+    },
+
+    // --- App-Only Tools (visibility: ["app"]) ---
+    {
+      name: 'spi_app_state',
+      description: 'App-only state hydration for Harness SPI Studio.',
+      _meta: APP_ONLY_META,
+      inputSchema: { type: 'object', additionalProperties: false, properties: { contract: { type: 'string' } } },
+      handler: async (a) => {
+        const exArgs = ['explain'];
+        if (a.contract) exArgs.push(a.contract);
+        const [catalog, providers, explain] = await Promise.all([
+          run(['catalog', 'discover']),
+          run(['providers', 'list']),
+          run(exArgs),
+        ]);
+        return { ok: true, catalog, providers, explain };
+      },
+    },
+    {
+      name: 'spi_app_save_binding',
+      description: 'App-only eager persistence for DI bindings from Harness SPI Studio.',
+      _meta: APP_ONLY_META,
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['contract'],
+        properties: {
+          contract: { type: 'string' },
+          provider: { type: 'string' },
+          contract_range: { type: 'string' },
+          order: { type: 'array', items: { type: 'string' } },
+          disabled: { type: 'array', items: { type: 'string' } },
+          scope: { type: 'string', enum: ['user', 'workspace'] },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['bind', a.contract];
+        if (a.provider) argv.push(a.provider);
+        pushFlag(argv, 'range', a.contract_range);
+        if (Array.isArray(a.order)) pushFlag(argv, 'order', a.order.join(','));
+        if (Array.isArray(a.disabled)) pushFlag(argv, 'disabled', a.disabled.join(','));
+        pushFlag(argv, 'scope', a.scope);
+        return run(argv);
+      },
+    },
+    {
+      name: 'spi_app_event_test',
+      description: 'App-only synthetic contract event dispatch test.',
+      _meta: APP_ONLY_META,
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['contract'],
+        properties: {
+          contract: { type: 'string' },
+          type: { type: 'string' },
+          subject: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['events', 'test', a.contract];
+        pushFlag(argv, 'type', a.type);
+        pushFlag(argv, 'subject', a.subject);
+        return run(argv);
+      },
+    },
+  ];
+}
+
+export async function handleRpc(
+  request: JsonRpcRequest | null | undefined,
+  { defaultCwd = process.cwd(), env = process.env }: { readonly defaultCwd?: string; readonly env?: NodeJS.ProcessEnv } = {},
+): Promise<Record<string, any> | null> {
+  const { method, id, params = {} } = request ?? {};
+  if (id === undefined) return null;
+
+  const ok = (result: unknown) => ({ jsonrpc: '2.0', id, result });
+  const err = (code: number, message: string) => ({ jsonrpc: '2.0', id, error: { code, message } });
+  if (request?.jsonrpc !== '2.0') return err(-32600, 'Invalid JSON-RPC request');
+
+  if (method === 'initialize') {
+    const version = PROTOCOL_VERSIONS.includes(params.protocolVersion) ? params.protocolVersion : PROTOCOL_VERSIONS[0];
+    return ok({
+      protocolVersion: version,
+      capabilities: { tools: {}, resources: {} },
+      serverInfo: { name: 'harness-spi', version: PKG.version },
+    });
+  }
+
+  if (method === 'ping') return ok({});
+
+  if (method === 'resources/list') {
+    return ok({
+      resources: [
+        {
+          uri: STUDIO_RESOURCE_URI,
+          name: 'Harness SPI Studio',
+          description:
+            'Interactive SEP-1865 MCP App for exploring contracts & base objects, visualizing IoC graphs, constructing plugins, and running TCK verification.',
+          mimeType: MCP_APP_MIME,
+          _meta: { ui: { prefersBorder: false } },
+        },
+        {
+          uri: 'spi://catalog/discovery',
+          name: 'Harness SPI Framework Catalog Summary',
+          description: 'Live HTTP/local Harness SPI catalog contracts, base objects, and design patterns (fetched via CLI).',
+          mimeType: 'application/json',
+        },
+        {
+          uri: 'spi://registry/providers',
+          name: 'Local Harness SPI Provider Registry',
+          description: 'Live providers and DI bindings registered under ~/.config/harness-spi/ (fetched via CLI).',
+          mimeType: 'application/json',
+        },
+      ],
+    });
+  }
+
+  if (method === 'resources/templates/list') {
+    return ok({
+      resourceTemplates: [
+        { uriTemplate: 'spi://catalog/contracts/{id}', name: 'Contract Specification', mimeType: 'application/json' },
+        { uriTemplate: 'spi://catalog/base-objects/{id}', name: 'Base Object', mimeType: 'application/json' },
+        { uriTemplate: 'spi://catalog/schemas/{id}', name: 'JSON Schema', mimeType: 'application/json' },
+      ],
+    });
+  }
+
+  if (method === 'resources/read') {
+    const uri = String(params.uri || '');
+    if (uri === STUDIO_RESOURCE_URI) {
+      return ok({
+        contents: [
+          {
+            uri: STUDIO_RESOURCE_URI,
+            mimeType: MCP_APP_MIME,
+            text: loadStudioHtml(env),
+            _meta: { ui: { prefersBorder: false } },
+          },
+        ],
+      });
+    }
+    if (uri === 'spi://catalog/discovery') {
+      const data = await invokeCli(['catalog', 'discover'], { env, cwd: defaultCwd });
+      return ok({ contents: [{ uri, mimeType: 'application/json', text: `${JSON.stringify(data, null, 2)}\n` }] });
+    }
+    if (uri === 'spi://registry/providers') {
+      const data = await invokeCli(['providers', 'list'], { env, cwd: defaultCwd });
+      return ok({ contents: [{ uri, mimeType: 'application/json', text: `${JSON.stringify(data, null, 2)}\n` }] });
+    }
+    if (uri.startsWith('spi://catalog/contracts/')) {
+      const cid = uri.slice('spi://catalog/contracts/'.length);
+      const data = await invokeCli(['contract', 'get', cid], { env, cwd: defaultCwd });
+      return ok({ contents: [{ uri, mimeType: 'application/json', text: `${JSON.stringify(data, null, 2)}\n` }] });
+    }
+    if (uri.startsWith('spi://catalog/base-objects/')) {
+      const bid = uri.slice('spi://catalog/base-objects/'.length);
+      const data = await invokeCli(['base-objects', 'get', bid], { env, cwd: defaultCwd });
+      return ok({ contents: [{ uri, mimeType: 'application/json', text: `${JSON.stringify(data, null, 2)}\n` }] });
+    }
+    if (uri.startsWith('spi://catalog/schemas/')) {
+      const sid = uri.slice('spi://catalog/schemas/'.length);
+      const data = await invokeCli(['schemas', 'get', sid], { env, cwd: defaultCwd });
+      return ok({ contents: [{ uri, mimeType: 'application/json', text: `${JSON.stringify(data, null, 2)}\n` }] });
+    }
+    return err(-32002, `Unknown resource URI: ${uri}`);
+  }
+
+  const tools = buildTools(defaultCwd, env);
+
+  if (method === 'tools/list') {
+    return ok({
+      tools: tools.map(({ name, title, description, inputSchema, _meta }) => ({
+        name,
+        ...(title ? { title } : {}),
+        description,
+        inputSchema,
+        ...(_meta ? { _meta } : {}),
+      })),
+    });
+  }
+
+  if (method !== 'tools/call') return err(-32601, `Unknown MCP method: ${method}`);
+
+  const tool = tools.find((t) => t.name === params.name);
+  if (!tool) return err(-32602, `Unknown tool: ${params.name}`);
+
+  try {
+    const structured = await tool.handler(params.arguments ?? {});
+    const isErr = structured?.ok === false;
+    return ok({
+      content: [{ type: 'text', text: JSON.stringify(structured, null, 2) }],
+      structuredContent: structured,
+      ...(isErr ? { isError: true } : {}),
+    });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return ok({
+      content: [{ type: 'text', text: JSON.stringify({ ok: false, error: msg }, null, 2) }],
+      structuredContent: { ok: false, error: msg },
+      isError: true,
+    });
+  }
+}
+
+export function startMcpStdioServer({
+  defaultCwd = process.cwd(),
+  env = process.env,
+}: { readonly defaultCwd?: string; readonly env?: NodeJS.ProcessEnv } = {}): void {
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on('line', async (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let req: JsonRpcRequest;
+    try {
+      req = JSON.parse(trimmed) as JsonRpcRequest;
+    } catch {
+      process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })}\n`);
+      return;
+    }
+    const resp = await handleRpc(req, { defaultCwd, env });
+    if (resp !== null) {
+      process.stdout.write(`${JSON.stringify(resp)}\n`);
+    }
+  });
+}
