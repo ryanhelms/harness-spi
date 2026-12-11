@@ -49,292 +49,98 @@ export interface SpiContractDef<
   readonly events: TEvents;
 }
 
-// --- Built-In Core Standard Contract Types ---
+// Built-in core standard contract types are auto-generated from `catalog/src/contracts.mts`
+// into `lib/generated-contracts.mts` to guarantee zero schema-to-type drift!
+import type {
+  AgentMessage,
+  AgentMessagingAckParams,
+  AgentMessagingAckResult,
+  AgentMessagingPeer,
+  AgentMessagingPeerStatus,
+  AgentMessagingPeersParams,
+  AgentMessagingPeersResult,
+  AgentMessagingRoom,
+  AgentMessagingRoomsParams,
+  AgentMessagingRoomsResult,
+  AgentMessagingV1,
+  AgentMessagingV1ErrorCode,
+  AgentMessagingWebhookVerifyParams,
+  AgentMessagingWebhookVerifyResult,
+  ContextItem,
+  ContextProviderV1,
+  ContextProviderV1ErrorCode,
+  GeneratedSpiContractRegistry,
+  HarnessCatalogV1,
+  HarnessCatalogV1ErrorCode,
+  HarnessDefinition,
+  HarnessDiscoveryV1,
+  HarnessDiscoveryV1ErrorCode,
+  HarnessInfo,
+  PolicyDecision,
+  PolicyGuardV1,
+  PolicyGuardV1ErrorCode,
+  PolicyVerdict,
+  VoiceAuditMetrics,
+  VoiceAuditResult,
+  VoiceAuditSeverity,
+  VoiceAuditViolation,
+  VoiceDirectivesResult,
+  VoiceJargonPolicy,
+  VoicePace,
+  VoiceProfileSpec,
+  VoiceProfileV01,
+  VoiceProfileV01ErrorCode,
+  VoiceTextMetrics,
+  VoiceTransformResult,
+} from './generated-contracts.mts';
 
-export interface HarnessInfo {
-  readonly id?: string;
-  readonly configDir?: string;
-  readonly adapter?: string;
-  readonly metadata?: Record<string, unknown>;
-  /** @deprecated Use generic `adapter` and `metadata` instead. Retained for backward compatibility. */
-  readonly rulebookAdapter?: string | null;
-  readonly binaryVersion?: string | null;
-  readonly version?: string | null;
-  readonly detected?: boolean;
-  readonly [key: string]: unknown;
-}
-
-export interface HarnessDiscoveryV1
-  extends SpiContractDef<
-    'harness-discovery@1',
-    'singleton',
-    {
-      detect: SpiOperationDef<
-        { scope?: 'global' | 'project'; repoRoot?: string | null },
-        { detectedIds: string[]; harnesses: Record<string, HarnessInfo>; updatedAt: string | null }
-      >;
-      'resolve-homes': SpiOperationDef<Record<string, never>, { homes: Record<string, string>; updatedAt?: string | null }>;
-      'get-harness': SpiOperationDef<{ id: string }, { harness: HarnessInfo | null }>;
-      scan: SpiOperationDef<
-        { scope?: 'global' | 'project'; repoRoot?: string | null },
-        { detectedIds: string[]; updatedAt?: string }
-      >;
-    },
-    {
-      'instruction.changed': { scope: string; harness: string | null; file: string | null; workspace?: string | null };
-      'policy.changed': { scope: string; harness: string | null; file: string | null; workspace?: string | null };
-      'harness.installed': { harness: string };
-      'harness.removed': { harness: string };
-      'catalog.updated': { catalogVersion?: string };
-    }
-  > {}
-
-export type PolicyDecision = 'allow' | 'ask' | 'deny';
-
-export interface PolicyVerdict {
-  readonly decision: PolicyDecision;
-  readonly reason?: string | null;
-  readonly justification?: string | null;
-  readonly ruleId?: string | null;
-  readonly provider?: string | null;
-  readonly failClosed?: boolean;
-}
-
-export interface PolicyGuardV1
-  extends SpiContractDef<
-    'policy-guard@1',
-    'pipeline',
-    {
-      'evaluate-command': SpiOperationDef<
-        { command: string; cwd?: string | null; harness?: string | null; env?: Record<string, string> },
-        PolicyVerdict
-      >;
-      'evaluate-network': SpiOperationDef<{ url: string; method?: string; harness?: string | null }, PolicyVerdict>;
-      'evaluate-file-write': SpiOperationDef<{ path: string; harness?: string | null }, PolicyVerdict>;
-    },
-    {
-      'verdict.denied': { ruleId?: string | null; reason?: string | null };
-      'verdict.escalated': { ruleId?: string | null; reason?: string | null };
-    }
-  > {}
-
-export interface HarnessCatalogV1
-  extends SpiContractDef<
-    'harness-catalog@1',
-    'collection',
-    {
-      'list-definitions': SpiOperationDef<Record<string, never>, { definitions: Array<Record<string, unknown>> }>;
-    },
-    Record<string, Record<string, unknown>>
-  > {}
-
-export interface ContextProviderV1
-  extends SpiContractDef<
-    'context-provider@1',
-    'collection',
-    {
-      collect: SpiOperationDef<
-        { repoRoot?: string | null; harness?: string | null; maxTokens?: number },
-        { items: Array<{ id: string; priority?: number; tokens?: number; markdown: string }> }
-      >;
-    },
-    Record<string, Record<string, unknown>>
-  > {}
-
-export interface AgentMessagingRoom {
-  readonly id: string;
-  readonly name?: string | null;
-  readonly topic?: string | null;
-  readonly memberCount?: number | null;
-  readonly members?: readonly string[];
-  readonly createdAt?: string | null;
-}
-
-export interface AgentMessagingRoomsParams {
-  readonly includeArchived?: boolean;
-  readonly limit?: number;
-}
-
-export interface AgentMessagingRoomsResult {
-  readonly rooms: readonly AgentMessagingRoom[];
-}
-
-export type AgentMessagingPeerStatus = 'online' | 'idle' | 'offline' | 'unknown';
-
-export interface AgentMessagingPeer {
-  readonly id: string;
-  readonly name?: string | null;
-  readonly harness?: string | null;
-  readonly status?: AgentMessagingPeerStatus;
-  readonly rooms?: readonly string[];
-  readonly lastSeenAt?: string | null;
-}
-
-export interface AgentMessagingPeersParams {
-  readonly room?: string | null;
-  readonly status?: 'online' | 'idle' | 'offline' | 'all';
-  readonly limit?: number;
-}
-
-export interface AgentMessagingPeersResult {
-  readonly peers: readonly AgentMessagingPeer[];
-}
-
-export interface AgentMessagingAckParams {
-  readonly messageId: string;
-  readonly identity?: string | null;
-  readonly status?: 'handled' | 'rejected' | 'deferred';
-  readonly note?: string | null;
-}
-
-export interface AgentMessagingAckResult {
-  readonly acknowledged: boolean;
-  readonly messageId: string;
-  readonly acknowledgedAt?: string | null;
-}
-
-export interface AgentMessagingWebhookVerifyParams {
-  readonly payload: string;
-  readonly signature: string;
-  readonly timestamp?: string | null;
-  readonly headers?: Record<string, string>;
-  readonly secretRef?: string | null;
-  readonly maxSkewSeconds?: number;
-}
-
-export interface AgentMessagingWebhookVerifyResult {
-  readonly valid: boolean;
-  readonly reason?: string | null;
-  readonly verifiedAt?: string | null;
-  readonly keyId?: string | null;
-}
-
-export interface AgentMessagingV1
-  extends SpiContractDef<
-    'agent-messaging@1',
-    'singleton',
-    {
-      send: SpiOperationDef<
-        { to: string; body: string; room?: string | null; correlationId?: string | null },
-        { delivered: boolean; messageId?: string | null }
-      >;
-      inbox: SpiOperationDef<{ limit?: number }, { messages: Array<Record<string, unknown>> }>;
-      status: SpiOperationDef<Record<string, never>, { connected: boolean; identity?: string | null; transport?: string }>;
-      rooms: SpiOperationDef<AgentMessagingRoomsParams, AgentMessagingRoomsResult>;
-      peers: SpiOperationDef<AgentMessagingPeersParams, AgentMessagingPeersResult>;
-      ack: SpiOperationDef<AgentMessagingAckParams, AgentMessagingAckResult>;
-      'webhook-verify': SpiOperationDef<AgentMessagingWebhookVerifyParams, AgentMessagingWebhookVerifyResult>;
-    },
-    {
-      'message.received': { id: string; from: string; room?: string; body?: string };
-    }
-  > {}
-
-export interface VoiceProfileSpec {
-  readonly profileId: string;
-  readonly name: string;
-  readonly standard: string;
-  readonly version?: string;
-  readonly tone: string;
-  readonly pace: 'brisk' | 'measured' | 'deliberate' | 'relaxed' | (string & {});
-  readonly readingGradeTarget: number;
-  readonly maxSentenceWords: number;
-  readonly activeVoiceRequired: boolean;
-  readonly jargonPolicy: 'ban-unless-defined' | 'controlled-dictionary' | 'plain-everyday' | 'domain-precise' | (string & {});
-  readonly formattingRules: string[];
-  readonly principles: string[];
-}
-
-export interface VoiceDirectivesResult {
-  readonly profileId: string;
-  readonly standard: string;
-  readonly systemPrompt: string;
-  readonly doRules: string[];
-  readonly dontRules: string[];
-  readonly checklist: string[];
-}
-
-export interface VoiceTextMetrics {
-  readonly wordCountBefore: number;
-  readonly wordCountAfter: number;
-  readonly sentenceCountBefore: number;
-  readonly sentenceCountAfter: number;
-  readonly avgSentenceWordsBefore: number;
-  readonly avgSentenceWordsAfter: number;
-  readonly estimatedGradeBefore: number;
-  readonly estimatedGradeAfter: number;
-  readonly readingTimeSecAfter: number;
-}
-
-export interface VoiceTransformResult {
-  readonly profileId: string;
-  readonly standard: string;
-  readonly originalText: string;
-  readonly transformedText: string;
-  readonly appliedRules: string[];
-  readonly metrics: VoiceTextMetrics;
-}
-
-export interface VoiceAuditViolation {
-  readonly ruleId: string;
-  readonly severity: 'info' | 'warn' | 'error';
-  readonly message: string;
-  readonly excerpt?: string;
-  readonly suggestion?: string;
-}
-
-export interface VoiceAuditMetrics {
-  readonly wordCount: number;
-  readonly sentenceCount: number;
-  readonly avgSentenceWords: number;
-  readonly maxSentenceWordsFound: number;
-  readonly estimatedGrade: number;
-}
-
-export interface VoiceAuditResult {
-  readonly profileId: string;
-  readonly standard: string;
-  readonly score: number;
-  readonly passed: boolean;
-  readonly violations: VoiceAuditViolation[];
-  readonly metrics: VoiceAuditMetrics;
-}
-
-export interface VoiceProfileV01
-  extends SpiContractDef<
-    'voice-profile@0.1',
-    'singleton',
-    {
-      'get-profile': SpiOperationDef<Record<string, never>, VoiceProfileSpec>;
-      'render-directives': SpiOperationDef<
-        { audience?: string; channel?: string; task?: string; intensity?: number },
-        VoiceDirectivesResult
-      >;
-      'transform-text': SpiOperationDef<
-        { text: string; audience?: string; contentType?: string },
-        VoiceTransformResult
-      >;
-      'audit-text': SpiOperationDef<
-        { text: string; contentType?: string },
-        VoiceAuditResult
-      >;
-    },
-    {
-      'profile.updated': { profileId: string; standard: string };
-    }
-  > {}
+export type {
+  AgentMessage,
+  AgentMessagingAckParams,
+  AgentMessagingAckResult,
+  AgentMessagingPeer,
+  AgentMessagingPeerStatus,
+  AgentMessagingPeersParams,
+  AgentMessagingPeersResult,
+  AgentMessagingRoom,
+  AgentMessagingRoomsParams,
+  AgentMessagingRoomsResult,
+  AgentMessagingV1,
+  AgentMessagingV1ErrorCode,
+  AgentMessagingWebhookVerifyParams,
+  AgentMessagingWebhookVerifyResult,
+  ContextItem,
+  ContextProviderV1,
+  ContextProviderV1ErrorCode,
+  GeneratedSpiContractRegistry,
+  HarnessCatalogV1,
+  HarnessCatalogV1ErrorCode,
+  HarnessDefinition,
+  HarnessDiscoveryV1,
+  HarnessDiscoveryV1ErrorCode,
+  HarnessInfo,
+  PolicyDecision,
+  PolicyGuardV1,
+  PolicyGuardV1ErrorCode,
+  PolicyVerdict,
+  VoiceAuditMetrics,
+  VoiceAuditResult,
+  VoiceAuditSeverity,
+  VoiceAuditViolation,
+  VoiceDirectivesResult,
+  VoiceJargonPolicy,
+  VoicePace,
+  VoiceProfileSpec,
+  VoiceProfileV01,
+  VoiceProfileV01ErrorCode,
+  VoiceTextMetrics,
+  VoiceTransformResult,
+};
 
 // Open Declaration-Mergeable Contract Registry!
 // Third-party plugins can augment this interface via `declare module 'harness-spi/types'` to get
 // 100% compile-time typed operations, params, results, and events on HarnessSpiClient & SpiContainer.
-export interface SpiContractRegistry {
-  'harness-discovery@1': HarnessDiscoveryV1;
-  'policy-guard@1': PolicyGuardV1;
-  'harness-catalog@1': HarnessCatalogV1;
-  'context-provider@1': ContextProviderV1;
-  'agent-messaging@1': AgentMessagingV1;
-  'voice-profile@0.1': VoiceProfileV01;
-}
+export interface SpiContractRegistry extends GeneratedSpiContractRegistry {}
 
 export type ContractRegistryMap<T = SpiContractRegistry> = {
   [K in keyof T]: SpiContractDef;

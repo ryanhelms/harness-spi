@@ -330,6 +330,12 @@ class NormalizerContext {
     }
 
     if (Array.isArray(schema.enum) && schema.enum.length > 0) {
+      if (schema.title) {
+        const refName = toPascalCase(schema.title);
+        if (this.modelsByName.has(refName)) {
+          return { kind: 'ref', name: refName };
+        }
+      }
       return {
         kind: 'inline-enum',
         open: isOpenEnum(schema),

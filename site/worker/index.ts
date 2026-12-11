@@ -7,7 +7,7 @@
 //   - OKF 0.2 Documentation Portal via Workers Static Assets (env.ASSETS)
 
 const SPI_VERSION = '0.2';
-const CATALOG_VERSION = '0.6.1';
+const CATALOG_VERSION = '0.7.0';
 const CORS_HEADERS: Record<string, string> = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET, HEAD, POST, OPTIONS',

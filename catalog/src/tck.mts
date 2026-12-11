@@ -1,13 +1,65 @@
-// Data-driven Technology Compatibility Kit (TCK) conformance suites for all 5 inaugural v0.1 contracts.
+// Data-driven Technology Compatibility Kit (TCK) conformance suites for all 6 standard contracts.
+// Includes executable checks, golden fixtures (seeding mocks + codegen TCK tests), negative cases, and composition checks.
 import type { TckSuite } from '../../lib/types.mts';
 
 export const TCK_SUITES: Record<string, TckSuite> = {
   'harness-discovery@1': {
-    spiVersion: '0.1',
+    spiVersion: '0.2',
     contract: 'harness-discovery@1',
     version: '1.0.0',
     summary: 'Conformance verification suite for any harness-discovery@1 provider (static, state, exec, ipc, or hybrid).',
     requiredFeatures: ['detect', 'resolve-homes'],
+    validateOutputSchema: true,
+    fixtures: [
+      {
+        id: 'detect-global-fixture',
+        title: 'Sample global harness detection result',
+        op: 'detect',
+        params: { scope: 'global' },
+        expectOk: true,
+        result: {
+          detectedIds: ['claude', 'codex'],
+          harnesses: {
+            claude: { configDir: '~/.claude', adapter: 'claude', binaryVersion: '1.0.0' },
+            codex: { configDir: '~/.codex', adapter: 'codex', binaryVersion: '0.1.0' },
+          },
+          updatedAt: '2026-12-11T00:00:00.000Z',
+        },
+      },
+      {
+        id: 'resolve-homes-fixture',
+        title: 'Sample resolve-homes result',
+        op: 'resolve-homes',
+        params: {},
+        expectOk: true,
+        result: {
+          homes: { claude: '~/.claude', codex: '~/.codex' },
+          updatedAt: '2026-12-11T00:00:00.000Z',
+        },
+      },
+      {
+        id: 'get-harness-fixture',
+        title: 'Sample get-harness result',
+        op: 'get-harness',
+        whenFeature: 'get-harness',
+        params: { id: 'claude' },
+        expectOk: true,
+        result: {
+          harness: { configDir: '~/.claude', adapter: 'claude', binaryVersion: '1.0.0' },
+        },
+      },
+    ],
+    negative: [
+      {
+        id: 'get-harness-missing-id',
+        title: 'get-harness without required id returns INVALID_PARAMS',
+        op: 'get-harness',
+        whenFeature: 'get-harness',
+        optional: true,
+        params: {},
+        expectErrorCode: 'INVALID_PARAMS',
+      },
+    ],
     checks: [
       {
         id: 'detect-global',
@@ -69,11 +121,57 @@ export const TCK_SUITES: Record<string, TckSuite> = {
     ],
   },
   'policy-guard@1': {
-    spiVersion: '0.1',
+    spiVersion: '0.2',
     contract: 'policy-guard@1',
     version: '1.0.0',
     summary: 'Conformance verification suite for policy-guard@1 pipeline stages.',
     requiredFeatures: ['evaluate-command'],
+    validateOutputSchema: true,
+    fixtures: [
+      {
+        id: 'evaluate-safe-command-fixture',
+        title: 'Safe git status command returns allow verdict',
+        op: 'evaluate-command',
+        params: { command: 'git status', cwd: '.', harness: 'claude' },
+        expectOk: true,
+        result: { decision: 'allow', reason: 'Read-only git status allowed', ruleId: 'allow-git-read', failClosed: true },
+      },
+      {
+        id: 'evaluate-network-fixture',
+        title: 'Example HTTPS GET request returns allow verdict',
+        op: 'evaluate-network',
+        whenFeature: 'evaluate-network',
+        params: { url: 'https://example.com', method: 'GET', harness: 'claude' },
+        expectOk: true,
+        result: { decision: 'allow', reason: 'Safe read-only request', ruleId: 'allow-https-get', failClosed: true },
+      },
+    ],
+    negative: [
+      {
+        id: 'evaluate-command-missing-command',
+        title: 'evaluate-command missing command returns INVALID_PARAMS',
+        op: 'evaluate-command',
+        optional: true,
+        params: {},
+        expectErrorCode: 'INVALID_PARAMS',
+      },
+    ],
+    compositionChecks: [
+      {
+        id: 'pipeline-fail-fast-deny',
+        title: 'Pipeline short-circuits immediately when any guard stage returns deny',
+        kind: 'pipeline-fail-fast-deny',
+        op: 'evaluate-command',
+        params: { command: 'rm -rf /', cwd: '.', harness: 'claude' },
+      },
+      {
+        id: 'pipeline-fail-closed',
+        title: 'Crashing or timing-out guard stage fails closed with deny',
+        kind: 'pipeline-fail-closed',
+        op: 'evaluate-command',
+        params: { command: 'echo test', cwd: '.', harness: 'claude' },
+      },
+    ],
     checks: [
       {
         id: 'evaluate-safe-command',
@@ -103,11 +201,43 @@ export const TCK_SUITES: Record<string, TckSuite> = {
     ],
   },
   'harness-catalog@1': {
-    spiVersion: '0.1',
+    spiVersion: '0.2',
     contract: 'harness-catalog@1',
     version: '1.0.0',
     summary: 'Conformance verification suite for harness-catalog@1 extension contributors.',
     requiredFeatures: ['list-definitions'],
+    validateOutputSchema: true,
+    fixtures: [
+      {
+        id: 'list-definitions-fixture',
+        title: 'Sample contributed harness definition entry',
+        op: 'list-definitions',
+        params: {},
+        expectOk: true,
+        result: {
+          definitions: [
+            {
+              id: 'sample-ide',
+              name: 'Sample AI IDE',
+              vendor: 'Acme',
+              binaries: ['sample-ide'],
+              projectMarkers: ['.sample-ide'],
+              adapter: 'sample-ide',
+              metadata: { family: 'ide' },
+            },
+          ],
+        },
+      },
+    ],
+    compositionChecks: [
+      {
+        id: 'collection-isolation',
+        title: 'Faulty contributor is isolated without failing healthy contributors',
+        kind: 'collection-isolation',
+        op: 'list-definitions',
+        params: {},
+      },
+    ],
     checks: [
       {
         id: 'list-definitions',
@@ -128,11 +258,40 @@ export const TCK_SUITES: Record<string, TckSuite> = {
     ],
   },
   'context-provider@1': {
-    spiVersion: '0.1',
+    spiVersion: '0.2',
     contract: 'context-provider@1',
     version: '1.0.0',
     summary: 'Conformance verification suite for context-provider@1 collection contributors.',
     requiredFeatures: ['collect'],
+    validateOutputSchema: true,
+    fixtures: [
+      {
+        id: 'collect-context-fixture',
+        title: 'Sample ranked markdown context snippet within budget',
+        op: 'collect',
+        params: { repoRoot: '.', harness: 'claude', maxTokens: 1000 },
+        expectOk: true,
+        result: {
+          items: [
+            {
+              id: 'repo-conventions',
+              priority: 90,
+              tokens: 42,
+              markdown: '## Repo Conventions\n- Keep TypeScript strict with zero `any`.',
+            },
+          ],
+        },
+      },
+    ],
+    compositionChecks: [
+      {
+        id: 'collection-isolation',
+        title: 'Faulty context contributor is isolated without blocking healthy contributors',
+        kind: 'collection-isolation',
+        op: 'collect',
+        params: { repoRoot: '.', harness: 'claude', maxTokens: 1000 },
+      },
+    ],
     checks: [
       {
         id: 'collect-context',
@@ -158,6 +317,80 @@ export const TCK_SUITES: Record<string, TckSuite> = {
     version: '1.1.0',
     summary: 'Conformance verification suite for agent-messaging@1 singleton/IPC providers.',
     requiredFeatures: ['status', 'send'],
+    validateOutputSchema: true,
+    fixtures: [
+      {
+        id: 'status-fixture',
+        title: 'Connected IPC messaging transport status',
+        op: 'status',
+        params: {},
+        expectOk: true,
+        result: { connected: true, identity: 'agent-1', transport: 'ipc' },
+      },
+      {
+        id: 'send-fixture',
+        title: 'Delivered agent message fixture',
+        op: 'send',
+        params: { to: '__tck_probe__', body: 'TCK verification ping' },
+        expectOk: true,
+        result: { delivered: true, messageId: 'msg-tck-1' },
+      },
+      {
+        id: 'rooms-fixture',
+        title: 'Active messaging rooms fixture',
+        op: 'rooms',
+        whenFeature: 'rooms',
+        params: { includeArchived: false, limit: 20 },
+        expectOk: true,
+        result: {
+          rooms: [{ id: 'general', name: 'General', memberCount: 2, members: ['agent-1', 'agent-2'] }],
+        },
+      },
+      {
+        id: 'peers-fixture',
+        title: 'Active peer agents fixture',
+        op: 'peers',
+        whenFeature: 'peers',
+        params: { status: 'online', limit: 50 },
+        expectOk: true,
+        result: {
+          peers: [{ id: 'codex', name: 'Codex', harness: 'codex', status: 'online', rooms: ['general'] }],
+        },
+      },
+      {
+        id: 'ack-fixture',
+        title: 'Message acknowledgement fixture',
+        op: 'ack',
+        whenFeature: 'ack',
+        params: { messageId: 'tck-msg-1', status: 'handled' },
+        expectOk: true,
+        result: { acknowledged: true, messageId: 'tck-msg-1', acknowledgedAt: '2026-12-11T00:00:00.000Z' },
+      },
+      {
+        id: 'webhook-verify-fixture',
+        title: 'Webhook signature verification fixture',
+        op: 'webhook-verify',
+        whenFeature: 'webhook-verify',
+        params: {
+          payload: '{"event":"ping"}',
+          signature: 'sha256=0000000000000000000000000000000000000000000000000000000000000000',
+          timestamp: '1700000000',
+          maxSkewSeconds: 300,
+        },
+        expectOk: true,
+        result: { valid: false, reason: 'signature mismatch', verifiedAt: null },
+      },
+    ],
+    negative: [
+      {
+        id: 'send-missing-body',
+        title: 'send() missing body returns INVALID_PARAMS',
+        op: 'send',
+        optional: true,
+        params: { to: 'agent-2' },
+        expectErrorCode: 'INVALID_PARAMS',
+      },
+    ],
     checks: [
       {
         id: 'status-check',
@@ -239,6 +472,119 @@ export const TCK_SUITES: Record<string, TckSuite> = {
     version: '0.1.0',
     summary: 'Conformance verification suite for voice-profile@0.1 AI voice, plain-language, and controlled-English providers.',
     requiredFeatures: ['get-profile', 'render-directives'],
+    validateOutputSchema: true,
+    fixtures: [
+      {
+        id: 'get-profile-fixture',
+        title: 'Sample ISO 24495-1 voice profile metadata',
+        op: 'get-profile',
+        params: {},
+        expectOk: true,
+        result: {
+          profileId: 'iso-24495-plain-english',
+          name: 'ISO 24495-1 Plain Language',
+          standard: 'ISO 24495-1:2023',
+          version: '1.0.0',
+          tone: 'clear, direct, respectful',
+          pace: 'measured',
+          readingGradeTarget: 8,
+          maxSentenceWords: 20,
+          activeVoiceRequired: true,
+          jargonPolicy: 'plain-everyday',
+          formattingRules: ['Use active voice', 'Lead with the main action'],
+          principles: ['Relevant', 'Findable', 'Understandable', 'Usable'],
+        },
+      },
+      {
+        id: 'render-directives-fixture',
+        title: 'Sample render-directives output',
+        op: 'render-directives',
+        params: { audience: 'developer', channel: 'cli', task: 'explain deployment rollback' },
+        expectOk: true,
+        result: {
+          profileId: 'iso-24495-plain-english',
+          standard: 'ISO 24495-1:2023',
+          systemPrompt: 'Write in plain, active English for developers.',
+          doRules: ['Use short sentences'],
+          dontRules: ['Avoid nominalizations'],
+          checklist: ['Can the reader act on step 1 immediately?'],
+        },
+      },
+      {
+        id: 'transform-text-fixture',
+        title: 'Sample transform-text output with readability metrics',
+        op: 'transform-text',
+        whenFeature: 'transform-text',
+        params: {
+          text: 'Prior to commencing the deployment procedure, utilize the verification script.',
+          audience: 'developer',
+          contentType: 'procedural',
+        },
+        expectOk: true,
+        result: {
+          profileId: 'iso-24495-plain-english',
+          standard: 'ISO 24495-1:2023',
+          originalText: 'Prior to commencing the deployment procedure, utilize the verification script.',
+          transformedText: 'Before starting the deployment, use the verification script.',
+          appliedRules: ['ISO-FILLER-10', 'ISO-VOCAB-1'],
+          metrics: {
+            wordCountBefore: 10,
+            wordCountAfter: 9,
+            sentenceCountBefore: 1,
+            sentenceCountAfter: 1,
+            avgSentenceWordsBefore: 10,
+            avgSentenceWordsAfter: 9,
+            estimatedGradeBefore: 14,
+            estimatedGradeAfter: 8,
+            readingTimeSecAfter: 3,
+          },
+        },
+      },
+      {
+        id: 'audit-text-fixture',
+        title: 'Sample audit-text output with violations and metrics',
+        op: 'audit-text',
+        whenFeature: 'audit-text',
+        params: {
+          text: 'Utilize the verification script prior to commencing.',
+          contentType: 'procedural',
+        },
+        expectOk: true,
+        result: {
+          profileId: 'iso-24495-plain-english',
+          standard: 'ISO 24495-1:2023',
+          score: 68,
+          passed: false,
+          violations: [
+            {
+              ruleId: 'ISO-VOCAB-1',
+              severity: 'warn',
+              message: 'Replace "utilize" with "use".',
+              excerpt: 'Utilize',
+              suggestion: 'use',
+            },
+          ],
+          metrics: {
+            wordCount: 7,
+            sentenceCount: 1,
+            avgSentenceWords: 7,
+            maxSentenceWordsFound: 7,
+            estimatedGrade: 12,
+          },
+        },
+      },
+    ],
+    negative: [
+      {
+        id: 'transform-text-missing-text',
+        title: 'transform-text missing required text returns INVALID_PARAMS',
+        op: 'transform-text',
+        whenFeature: 'transform-text',
+        optional: true,
+        params: {},
+        expectErrorCode: 'INVALID_PARAMS',
+      },
+    ],
     checks: [
       {
         id: 'get-profile',

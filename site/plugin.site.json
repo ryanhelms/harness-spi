@@ -1,7 +1,7 @@
 {
   "name": "harness-spi",
   "displayName": "Harness SPI",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "headline": "Open Service Provider Interface & HTTP-discoverable IoC framework for AI coding harnesses",
   "summary": "Vendor-neutral Plugin-to-Plugin IoC / DI, Extension Points, Pipelines, IPC, and Typed Events specification powered by an AI-optimized Cloudflare edge registry (D1 FTS5 + R2 + Vectorize v2), thin SDK + TCK plugin (MCP -> CLI -> HTTP), and interactive SEP-1865 MCP Apps Studio.",
   "marketplace": "ryanhelms/marketplace",
@@ -65,6 +65,11 @@
     }
   ],
   "releases": [
+    {
+      "version": "0.7.0",
+      "date": "2026-12-11",
+      "summary": "Polyglot Contract Codegen Phase 1 & Wave 1 Contract Alignment: extended Contract & TCK IR (models/$defs with closed-enum & open-enum, typed events[].payload, contract errors, declarative stateProjection, tck.fixtures/negative/compositionChecks, and full recursive validateOutputSchema), added zero-dep transport-agnostic harness-spi/codegen-core (Algebraic IR normalizer + strict TypeScript .mts target emitter) and harness-spi/codegen SPI profile, merged Wave 1 contract updates (deprecated rulebookAdapter, agent-messaging@1 1.1.0 optional ops), upgraded all 6 standard contracts + TCK suites, and added the self-hosting lib/generated-contracts.mts zero-drift dogfood gate."
+    },
     {
       "version": "0.6.1",
       "date": "2026-12-11",

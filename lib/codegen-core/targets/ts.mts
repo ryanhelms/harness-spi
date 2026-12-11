@@ -358,11 +358,16 @@ export class TypeScriptTarget implements LanguageTarget {
     lines.push("  return value !== null && typeof value === 'object' && !Array.isArray(value);");
     lines.push('}');
     lines.push('');
+    const emittedValidators = new Set<string>();
     for (const model of ir.models) {
+      emittedValidators.add(`validate${model.name}`);
       lines.push(this.emitValidator(model), '');
     }
     for (const op of ir.operations) {
-      lines.push(`export function validate${ir.contract.pascalName}${op.pascalName}Result(value: unknown, path = '$'): string[] {`);
+      const fnName = `validate${ir.contract.pascalName}${op.pascalName}Result`;
+      if (emittedValidators.has(fnName)) continue;
+      emittedValidators.add(fnName);
+      lines.push(`export function ${fnName}(value: unknown, path = '$'): string[] {`);
       if (op.resultModelName) {
         lines.push(`  return validate${op.resultModelName}(value, path);`);
       } else {
