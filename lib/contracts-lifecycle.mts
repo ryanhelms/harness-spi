@@ -16,7 +16,15 @@ import {
   contractVersionMatchesChannel,
   parseSemver,
 } from './semver.mts';
-import type { Cardinality, ContractNamespaceInfo, ContractSpecification, FailMode, TckSuite } from './types.mts';
+import type {
+  Cardinality,
+  ContractJsonSchema,
+  ContractModelDef,
+  ContractNamespaceInfo,
+  ContractSpecification,
+  FailMode,
+  TckSuite,
+} from './types.mts';
 
 export { parseSemver, compareSemver };
 
@@ -297,6 +305,70 @@ export function lintContract({
     warnings.push('Add tags[] so AI agents can discover this contract via faceted search.');
   }
 
+  const mergedModels: Record<string, ContractModelDef> = {
+    ...(contract.$defs ?? {}),
+    ...(contract.models ?? {}),
+  };
+
+  const collectRefs = (schema: ContractJsonSchema | undefined, label: string): void => {
+    if (!schema || typeof schema !== 'object') return;
+    if (typeof schema.$ref === 'string') {
+      const refName = schema.$ref.startsWith('#/models/')
+        ? schema.$ref.slice('#/models/'.length)
+        : schema.$ref.startsWith('#/$defs/')
+          ? schema.$ref.slice('#/$defs/'.length)
+          : schema.$ref;
+      if (!Object.prototype.hasOwnProperty.call(mergedModels, refName)) {
+        errors.push(`${label} references unknown model "${schema.$ref}".`);
+      }
+    }
+    if (schema.items) collectRefs(schema.items, `${label}.items`);
+    if (schema.additionalProperties && typeof schema.additionalProperties === 'object') {
+      collectRefs(schema.additionalProperties, `${label}.additionalProperties`);
+    }
+    for (const [k, prop] of Object.entries(schema.properties || {})) {
+      collectRefs(prop, `${label}.properties.${k}`);
+    }
+    for (const branch of schema.oneOf || []) collectRefs(branch, `${label}.oneOf`);
+    for (const branch of schema.anyOf || []) collectRefs(branch, `${label}.anyOf`);
+  };
+
+  for (const [modelName, modelDef] of Object.entries(mergedModels)) {
+    if (!modelDef || typeof modelDef !== 'object') {
+      errors.push(`models.${modelName} must be an object schema.`);
+      continue;
+    }
+    const kind = modelDef.kind ?? (modelDef.enumKind ? `${modelDef.enumKind}-enum` : undefined);
+    if ((kind === 'closed-enum' || kind === 'open-enum') && (!Array.isArray(modelDef.enum) || modelDef.enum.length === 0)) {
+      errors.push(`models.${modelName} (${kind}) must declare a non-empty enum array.`);
+    }
+    collectRefs(modelDef, `models.${modelName}`);
+  }
+
+  for (const [opName, opDef] of Object.entries(contract.operations || {})) {
+    collectRefs(opDef?.inputSchema, `operations.${opName}.inputSchema`);
+    collectRefs(opDef?.outputSchema, `operations.${opName}.outputSchema`);
+  }
+
+  for (const [idx, ev] of (Array.isArray(contract.events) ? contract.events : []).entries()) {
+    if (ev?.payload !== undefined) {
+      if (!ev.payload || typeof ev.payload !== 'object' || Array.isArray(ev.payload)) {
+        errors.push(`events[${idx}].payload must be a JSON Schema object.`);
+      } else {
+        collectRefs(ev.payload, `events[${idx}].payload`);
+      }
+    }
+  }
+
+  for (const [idx, errSpec] of (Array.isArray(contract.errors) ? contract.errors : []).entries()) {
+    if (!errSpec || typeof errSpec.code !== 'string' || !errSpec.code.trim()) {
+      errors.push(`errors[${idx}] must declare a non-empty "code".`);
+    }
+    if (errSpec?.detailSchema) {
+      collectRefs(errSpec.detailSchema, `errors[${idx}].detailSchema`);
+    }
+  }
+
   if (!tck) {
     warnings.push('No companion tck.json found; publishing stable contracts to the public registry requires a TCK suite.');
   } else {
@@ -317,6 +389,18 @@ export function lintContract({
     const hasUnsupportedOpCheck = checks.some((c) => c.expectOk === false && c.expectErrorCode === 'UNSUPPORTED_OP');
     if (!hasUnsupportedOpCheck) {
       errors.push('TCK suite must include an unknown-op check expecting error code "UNSUPPORTED_OP".');
+    }
+    for (const [idx, fix] of (Array.isArray(tck.fixtures) ? tck.fixtures : []).entries()) {
+      if (!fix?.id || !fix?.op) {
+        errors.push(`tck.fixtures[${idx}] must declare both "id" and "op".`);
+      } else if (contract.operations && !contract.operations[fix.op]) {
+        errors.push(`tck.fixtures[${idx}] ("${fix.id}") targets undefined operation "${fix.op}".`);
+      }
+    }
+    for (const [idx, neg] of (Array.isArray(tck.negative) ? tck.negative : []).entries()) {
+      if (!neg?.id || !neg?.op || !neg?.expectErrorCode) {
+        errors.push(`tck.negative[${idx}] must declare "id", "op", and "expectErrorCode".`);
+      }
     }
   }
 
@@ -371,6 +455,24 @@ export function diffContracts(oldC: ContractSpecification | null | undefined, ne
     if (!oldOptFeat.has(f) && !oldReqFeat.has(f)) minor.push(`Added optional feature "${f}"`);
   }
 
+  const resolveSchemaObj = (
+    schema: ContractJsonSchema | undefined,
+    models: Record<string, ContractModelDef>,
+  ): { required?: readonly string[]; properties?: Record<string, ContractJsonSchema> } | undefined => {
+    if (!schema) return undefined;
+    if (typeof schema.$ref === 'string') {
+      const refName = schema.$ref.startsWith('#/models/')
+        ? schema.$ref.slice('#/models/'.length)
+        : schema.$ref.startsWith('#/$defs/')
+          ? schema.$ref.slice('#/$defs/'.length)
+          : schema.$ref;
+      return models[refName] ?? schema;
+    }
+    return schema;
+  };
+  const oldModels: Record<string, ContractModelDef> = { ...(oldC.$defs ?? {}), ...(oldC.models ?? {}) };
+  const newModels: Record<string, ContractModelDef> = { ...(newC.$defs ?? {}), ...(newC.models ?? {}) };
+
   const oldOps = oldC.operations || {};
   const newOps = newC.operations || {};
   for (const [opName, oldOp] of Object.entries(oldOps)) {
@@ -382,10 +484,10 @@ export function diffContracts(oldC: ContractSpecification | null | undefined, ne
     if (!oldOp.required && newOp.required) {
       breaking.push(`Operation "${opName}" changed from optional to required`);
     }
-    const oldInSchema = oldOp.inputSchema as { required?: string[]; properties?: Record<string, unknown> } | undefined;
-    const newInSchema = newOp.inputSchema as { required?: string[]; properties?: Record<string, unknown> } | undefined;
-    const oldOutSchema = oldOp.outputSchema as { required?: string[]; properties?: Record<string, unknown> } | undefined;
-    const newOutSchema = newOp.outputSchema as { required?: string[]; properties?: Record<string, unknown> } | undefined;
+    const oldInSchema = resolveSchemaObj(oldOp.inputSchema, oldModels);
+    const newInSchema = resolveSchemaObj(newOp.inputSchema, newModels);
+    const oldOutSchema = resolveSchemaObj(oldOp.outputSchema, oldModels);
+    const newOutSchema = resolveSchemaObj(newOp.outputSchema, newModels);
 
     const oldInReq = new Set(oldInSchema?.required || []);
     const newInReq = new Set(newInSchema?.required || []);

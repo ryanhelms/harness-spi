@@ -20,9 +20,11 @@ import {
   isValidSemver,
   isValidSemverRange,
 } from './semver.mts';
-import { SpiTckRunner, type TckVerificationResult } from './tck.mts';
+import { SpiTckRunner, validateOutputSchema, type TckVerificationResult } from './tck.mts';
 import type {
   CapabilitiesManifest,
+  ContractJsonSchema,
+  ContractModelDef,
   ContractSpecification,
   HealthCheckResult,
   PermissionCheckResult,
@@ -162,18 +164,6 @@ export interface PluginValidationResult {
   readonly warnings: string[];
 }
 
-function checkValueMatchesSchemaType(value: unknown, schemaType: string | readonly string[] | undefined): boolean {
-  if (!schemaType) return true;
-  const allowed = Array.isArray(schemaType) ? schemaType : [schemaType];
-  return allowed.some((t) => {
-    if (t === 'null') return value === null;
-    if (t === 'array') return Array.isArray(value);
-    if (t === 'object') return value !== null && typeof value === 'object' && !Array.isArray(value);
-    if (t === 'integer') return typeof value === 'number' && Number.isInteger(value);
-    return typeof value === t;
-  });
-}
-
 function validateMiniSchemaObject(schema: unknown, label: string, errors: string[]): void {
   if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
     errors.push(`${label} must be a JSON Schema object.`);
@@ -194,34 +184,16 @@ function validateMiniSchemaObject(schema: unknown, label: string, errors: string
   }
 }
 
-function validatePayloadAgainstSchema(payload: unknown, schema: unknown, label: string, errors: string[]): void {
+function validatePayloadAgainstSchema(
+  payload: unknown,
+  schema: unknown,
+  label: string,
+  errors: string[],
+  models: Record<string, ContractModelDef> = {},
+): void {
   if (!schema || typeof schema !== 'object') return;
-  const s = schema as {
-    type?: string | string[];
-    required?: string[];
-    properties?: Record<string, { type?: string | string[]; enum?: unknown[] }>;
-  };
-  if (s.type && !checkValueMatchesSchemaType(payload, s.type)) {
-    errors.push(`${label} failed schema type check (expected ${JSON.stringify(s.type)}).`);
-    return;
-  }
-  if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
-    const rec = payload as Record<string, unknown>;
-    for (const req of s.required || []) {
-      if (!Object.prototype.hasOwnProperty.call(rec, req) || rec[req] === undefined) {
-        errors.push(`${label} missing required property "${req}".`);
-      }
-    }
-    for (const [k, propSchema] of Object.entries(s.properties || {})) {
-      if (!Object.prototype.hasOwnProperty.call(rec, k) || rec[k] === undefined) continue;
-      if (propSchema?.type && !checkValueMatchesSchemaType(rec[k], propSchema.type)) {
-        errors.push(`${label}.${k} has wrong type (expected ${JSON.stringify(propSchema.type)}).`);
-      }
-      if (Array.isArray(propSchema?.enum) && !propSchema.enum.includes(rec[k])) {
-        errors.push(`${label}.${k} must be one of [${propSchema.enum.join(', ')}] (got ${JSON.stringify(rec[k])}).`);
-      }
-    }
-  }
+  const errs = validateOutputSchema(payload, schema as ContractJsonSchema, { models, path: label });
+  errors.push(...errs);
 }
 
 /**
@@ -755,10 +727,14 @@ export class SpiValidator {
         } else {
           resolvedContractUri = cRes.meta?.resolvedUri || null;
           const opDef = cRes.contract.operations?.[String(obj.op)];
+          const models: Record<string, ContractModelDef> = {
+            ...(cRes.contract.$defs ?? {}),
+            ...(cRes.contract.models ?? {}),
+          };
           if (!opDef) {
             errors.push(`Operation "${String(obj.op)}" is not defined in ${cRes.contract.id}.`);
           } else if (opDef.inputSchema) {
-            validatePayloadAgainstSchema(obj.params || {}, opDef.inputSchema, `params(${String(obj.op)})`, errors);
+            validatePayloadAgainstSchema(obj.params || {}, opDef.inputSchema, `params(${String(obj.op)})`, errors, models);
           }
         }
       }
@@ -780,8 +756,12 @@ export class SpiValidator {
         else {
           resolvedContractUri = cRes.meta?.resolvedUri || null;
           const opDef = cRes.contract.operations?.[op];
+          const models: Record<string, ContractModelDef> = {
+            ...(cRes.contract.$defs ?? {}),
+            ...(cRes.contract.models ?? {}),
+          };
           if (!opDef) errors.push(`Operation "${op}" is not defined in ${cRes.contract.id}.`);
-          else if (opDef.outputSchema) validatePayloadAgainstSchema(obj.result, opDef.outputSchema, `result(${op})`, errors);
+          else if (opDef.outputSchema) validatePayloadAgainstSchema(obj.result, opDef.outputSchema, `result(${op})`, errors, models);
         }
       }
     } else if (detectedKind === 'event') {
@@ -798,9 +778,19 @@ export class SpiValidator {
         if (!cRes.ok || !cRes.contract) errors.push(`Could not resolve contract "${contractRef}": ${cRes.error}`);
         else {
           resolvedContractUri = cRes.meta?.resolvedUri || null;
-          const known = new Set((cRes.contract.events || []).map((e) => e.type));
+          const evList = cRes.contract.events || [];
+          const known = new Set(evList.map((e) => e.type));
           if (known.size > 0 && !known.has(String(obj.type))) {
             errors.push(`Event type "${String(obj.type)}" is not declared by ${cRes.contract.id} (declared: ${[...known].join(', ')}).`);
+          } else {
+            const evSpec = evList.find((e) => e.type === String(obj.type));
+            if (evSpec?.payload && obj.data !== undefined) {
+              const models: Record<string, ContractModelDef> = {
+                ...(cRes.contract.$defs ?? {}),
+                ...(cRes.contract.models ?? {}),
+              };
+              validatePayloadAgainstSchema(obj.data, evSpec.payload, `event(${evSpec.type}).data`, errors, models);
+            }
           }
         }
       }

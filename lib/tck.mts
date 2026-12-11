@@ -10,8 +10,210 @@ import {
   isValidSemver,
   parseContractRef,
 } from './semver.mts';
-import type { ProviderDescriptor, ProviderEntry, TckAssertion, TransportInvokeResult } from './types.mts';
+import type {
+  ContractJsonSchema,
+  ContractModelDef,
+  ContractSpecification,
+  ProviderDescriptor,
+  ProviderEntry,
+  TckAssertion,
+  TransportInvokeResult,
+} from './types.mts';
 import { ContractUriResolver } from './uri-resolver.mts';
+
+export interface SchemaValidationOptions {
+  readonly models?: Record<string, ContractModelDef>;
+  readonly path?: string;
+}
+
+export function resolveSchemaRef(
+  ref: string,
+  models: Record<string, ContractModelDef>,
+): ContractJsonSchema | null {
+  if (ref.startsWith('#/models/')) {
+    return models[ref.slice('#/models/'.length)] ?? null;
+  }
+  if (ref.startsWith('#/$defs/')) {
+    return models[ref.slice('#/$defs/'.length)] ?? null;
+  }
+  if (ref.startsWith('#/definitions/')) {
+    return models[ref.slice('#/definitions/'.length)] ?? null;
+  }
+  return models[ref] ?? null;
+}
+
+function matchesSchemaPrimitiveType(value: unknown, expected: string): boolean {
+  if (expected === 'null') return value === null;
+  if (expected === 'array') return Array.isArray(value);
+  if (expected === 'object') return value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (expected === 'integer') return typeof value === 'number' && Number.isInteger(value);
+  if (expected === 'number') return typeof value === 'number' && Number.isFinite(value);
+  return typeof value === expected;
+}
+
+function isOpenEnumSchema(schema: ContractJsonSchema): boolean {
+  const model = schema as ContractModelDef;
+  return (
+    model.kind === 'open-enum' ||
+    model.enumKind === 'open' ||
+    schema['x-enumKind'] === 'open' ||
+    schema['x-enum-kind'] === 'open' ||
+    schema['x-open-enum'] === true
+  );
+}
+
+function validateSchemaRecursive(
+  value: unknown,
+  schema: ContractJsonSchema,
+  models: Record<string, ContractModelDef>,
+  curPath: string,
+  visitedRefs: Set<string>,
+): string[] {
+  const mergedModels: Record<string, ContractModelDef> = schema.$defs
+    ? { ...models, ...schema.$defs }
+    : models;
+
+  if (typeof schema.$ref === 'string') {
+    if (visitedRefs.has(schema.$ref)) {
+      return [];
+    }
+    const target = resolveSchemaRef(schema.$ref, mergedModels);
+    if (!target) {
+      return [`${curPath}: unresolved schema $ref "${schema.$ref}"`];
+    }
+    const nextVisited = new Set(visitedRefs);
+    nextVisited.add(schema.$ref);
+    return validateSchemaRecursive(value, target, mergedModels, curPath, nextVisited);
+  }
+
+  if (Array.isArray(schema.oneOf) && schema.oneOf.length > 0) {
+    const branchErrors: string[][] = [];
+    for (const branch of schema.oneOf) {
+      const errs = validateSchemaRecursive(value, branch, mergedModels, curPath, visitedRefs);
+      if (errs.length === 0) return [];
+      branchErrors.push(errs);
+    }
+    return [`${curPath}: value did not match any oneOf branch (${branchErrors.map((e) => e[0]).join(' | ')})`];
+  }
+
+  if (Array.isArray(schema.anyOf) && schema.anyOf.length > 0) {
+    const branchErrors: string[][] = [];
+    for (const branch of schema.anyOf) {
+      const errs = validateSchemaRecursive(value, branch, mergedModels, curPath, visitedRefs);
+      if (errs.length === 0) return [];
+      branchErrors.push(errs);
+    }
+    return [`${curPath}: value did not match any anyOf branch (${branchErrors.map((e) => e[0]).join(' | ')})`];
+  }
+
+  if (schema.const !== undefined && value !== schema.const) {
+    return [`${curPath}: expected const ${JSON.stringify(schema.const)}, got ${JSON.stringify(value)}`];
+  }
+
+  if (schema.type !== undefined) {
+    const allowed = Array.isArray(schema.type) ? schema.type : [schema.type];
+    const typeMatched = allowed.some((t) => matchesSchemaPrimitiveType(value, String(t)));
+    if (!typeMatched) {
+      return [
+        `${curPath}: expected type ${JSON.stringify(schema.type)}, got ${value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value}`,
+      ];
+    }
+    if (value === null && allowed.includes('null')) {
+      return [];
+    }
+  }
+
+  if (Array.isArray(schema.enum)) {
+    if (isOpenEnumSchema(schema)) {
+      if (typeof value !== 'string') {
+        return [`${curPath}: open-enum value must be a string (got ${typeof value})`];
+      }
+    } else if (!schema.enum.includes(value as string | number | boolean | null)) {
+      return [`${curPath}: expected one of [${schema.enum.join(', ')}], got ${JSON.stringify(value)}`];
+    }
+  }
+
+  const failures: string[] = [];
+
+  if (typeof value === 'string') {
+    if (typeof schema.minLength === 'number' && value.length < schema.minLength) {
+      failures.push(`${curPath}: string length ${value.length} < minLength ${schema.minLength}`);
+    }
+    if (typeof schema.maxLength === 'number' && value.length > schema.maxLength) {
+      failures.push(`${curPath}: string length ${value.length} > maxLength ${schema.maxLength}`);
+    }
+    if (typeof schema.pattern === 'string') {
+      const re = new RegExp(schema.pattern);
+      if (!re.test(value)) {
+        failures.push(`${curPath}: string "${value}" does not match pattern /${schema.pattern}/`);
+      }
+    }
+  }
+
+  if (typeof value === 'number') {
+    if (typeof schema.minimum === 'number' && value < schema.minimum) {
+      failures.push(`${curPath}: number ${value} < minimum ${schema.minimum}`);
+    }
+    if (typeof schema.maximum === 'number' && value > schema.maximum) {
+      failures.push(`${curPath}: number ${value} > maximum ${schema.maximum}`);
+    }
+  }
+
+  if (Array.isArray(value) && schema.items) {
+    for (let i = 0; i < value.length; i += 1) {
+      failures.push(...validateSchemaRecursive(value[i], schema.items, mergedModels, `${curPath}[${i}]`, visitedRefs));
+    }
+  }
+
+  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    const rec = value as Record<string, unknown>;
+    for (const reqKey of schema.required || []) {
+      if (!Object.prototype.hasOwnProperty.call(rec, reqKey) || rec[reqKey] === undefined) {
+        failures.push(`${curPath}: missing required property "${reqKey}"`);
+      }
+    }
+    const props = schema.properties || {};
+    for (const [propKey, propSchema] of Object.entries(props)) {
+      if (!Object.prototype.hasOwnProperty.call(rec, propKey) || rec[propKey] === undefined) continue;
+      failures.push(
+        ...validateSchemaRecursive(rec[propKey], propSchema, mergedModels, `${curPath}.${propKey}`, visitedRefs),
+      );
+    }
+    if (schema.additionalProperties === false) {
+      for (const key of Object.keys(rec)) {
+        if (!Object.prototype.hasOwnProperty.call(props, key)) {
+          failures.push(`${curPath}: unexpected additional property "${key}"`);
+        }
+      }
+    } else if (schema.additionalProperties && typeof schema.additionalProperties === 'object') {
+      for (const [key, val] of Object.entries(rec)) {
+        if (Object.prototype.hasOwnProperty.call(props, key)) continue;
+        failures.push(
+          ...validateSchemaRecursive(
+            val,
+            schema.additionalProperties,
+            mergedModels,
+            `${curPath}.${key}`,
+            visitedRefs,
+          ),
+        );
+      }
+    }
+  }
+
+  return failures;
+}
+
+export function validateOutputSchema(
+  value: unknown,
+  schema: ContractJsonSchema | undefined,
+  options: SchemaValidationOptions = {},
+): string[] {
+  if (!schema || typeof schema !== 'object') return [];
+  const models = options.models ?? {};
+  const rootPath = options.path ?? '$';
+  return validateSchemaRecursive(value, schema, models, rootPath, new Set<string>());
+}
 
 export interface TckCheckOutcome {
   readonly id: string;
@@ -185,6 +387,20 @@ export class SpiTckRunner {
     }
     const suite = suiteRes.suite;
 
+    let contractSpec: ContractSpecification | null = null;
+    try {
+      const contractRes = await client.getContract(tckLookupRef, { version: targetVersion, cwd: workspaceRoot });
+      if (contractRes.ok && contractRes.contract) {
+        contractSpec = contractRes.contract;
+      }
+    } catch {
+      contractSpec = null;
+    }
+    const contractModels: Record<string, ContractModelDef> = {
+      ...(contractSpec?.$defs ?? {}),
+      ...(contractSpec?.models ?? {}),
+    };
+
     const container =
       this.container ?? new SpiContainer({ env, workspaceRoot, caller: 'harness-spi-tck@0.4.0' });
     const results: TckCheckOutcome[] = [];
@@ -251,12 +467,19 @@ export class SpiTckRunner {
       const started = Date.now();
       let lastOut: TransportInvokeResult | null = null;
       let passed = true;
+      let skipped = false;
+      let skipReason = '';
       const issues: string[] = [];
 
       for (let i = 0; i < repeats; i += 1) {
         lastOut = await container.invokeDescriptor(entry, check.op, params);
         if (check.expectOk) {
           if (!lastOut.ok) {
+            if (check.optional && lastOut.error?.code === 'UNSUPPORTED_OP') {
+              skipped = true;
+              skipReason = `Skipped (optional check "${check.id}" returned UNSUPPORTED_OP)`;
+              break;
+            }
             passed = false;
             issues.push(`Expected ok:true, got error ${lastOut.error?.code}: ${lastOut.error?.message}`);
             break;
@@ -266,6 +489,20 @@ export class SpiTckRunner {
             passed = false;
             issues.push(...assertErrs);
             break;
+          }
+          if (check.validateOutputSchema !== false && suite.validateOutputSchema !== false) {
+            const opSchema = contractSpec?.operations?.[check.op]?.outputSchema;
+            if (opSchema) {
+              const schemaErrs = validateOutputSchema(lastOut.result, opSchema, {
+                models: contractModels,
+                path: check.op,
+              });
+              if (schemaErrs.length > 0) {
+                passed = false;
+                issues.push(...schemaErrs);
+                break;
+              }
+            }
           }
         } else {
           if (lastOut.ok) {
@@ -281,7 +518,7 @@ export class SpiTckRunner {
         }
       }
       const durationMs = Date.now() - started;
-      if (check.maxDurationMs && durationMs > check.maxDurationMs) {
+      if (!skipped && check.maxDurationMs && durationMs > check.maxDurationMs) {
         passed = false;
         issues.push(`Exceeded SLA (${durationMs}ms > ${check.maxDurationMs}ms)`);
       }
@@ -293,8 +530,8 @@ export class SpiTckRunner {
         transport: lastOut?.transport || entry.descriptor.transport,
         durationMs,
         passed,
-        skipped: false,
-        detail: passed ? 'OK' : issues.join('; '),
+        skipped,
+        detail: skipped ? skipReason : passed ? 'OK' : issues.join('; '),
       });
     }
 

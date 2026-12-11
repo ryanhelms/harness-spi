@@ -665,12 +665,88 @@ export interface PipelineInvocationResult<TResult = unknown> {
   readonly error?: SpiError;
 }
 
+export type JsonSchemaPrimitiveType = 'string' | 'number' | 'integer' | 'boolean' | 'null' | 'object' | 'array';
+export type EnumKind = 'closed' | 'open';
+export type ContractModelKind = 'struct' | 'closed-enum' | 'open-enum' | 'tagged-union' | 'alias';
+
+export interface ContractJsonSchema {
+  readonly $ref?: string;
+  readonly $defs?: Record<string, ContractJsonSchema>;
+  readonly title?: string;
+  readonly description?: string;
+  readonly type?: JsonSchemaPrimitiveType | readonly JsonSchemaPrimitiveType[];
+  readonly enum?: readonly (string | number | boolean | null)[];
+  readonly const?: string | number | boolean | null;
+  readonly default?: unknown;
+  readonly properties?: Record<string, ContractJsonSchema>;
+  readonly required?: readonly string[];
+  readonly items?: ContractJsonSchema;
+  readonly additionalProperties?: boolean | ContractJsonSchema;
+  readonly oneOf?: readonly ContractJsonSchema[];
+  readonly anyOf?: readonly ContractJsonSchema[];
+  readonly discriminator?: { readonly propertyName: string; readonly mapping?: Record<string, string> };
+  readonly format?: string;
+  readonly pattern?: string;
+  readonly minimum?: number;
+  readonly maximum?: number;
+  readonly minLength?: number;
+  readonly maxLength?: number;
+  readonly deprecated?: boolean;
+  readonly 'x-enumKind'?: EnumKind;
+  readonly 'x-enum-kind'?: EnumKind;
+  readonly 'x-open-enum'?: boolean;
+  readonly 'x-deprecation-message'?: string;
+  readonly [key: string]: unknown;
+}
+
+export interface ContractModelDef extends ContractJsonSchema {
+  readonly kind?: ContractModelKind;
+  readonly enumKind?: EnumKind;
+}
+
+export interface ContractEventSpec {
+  readonly type: string;
+  readonly summary?: string;
+  readonly payload?: ContractJsonSchema;
+  readonly deprecated?: boolean;
+}
+
+export interface ContractErrorSpec {
+  readonly code: string;
+  readonly summary?: string;
+  readonly retryable?: boolean;
+  readonly detailSchema?: ContractJsonSchema;
+}
+
+export interface StateProjectionOperationMapping {
+  readonly source?: 'registryFile' | 'workspacesDir' | 'harnessesDir' | 'static' | (string & {});
+  readonly strategy?: 'merge-workspace' | 'project-map' | 'lookup-by-id' | 'direct' | (string & {});
+  readonly keyParam?: string;
+  readonly scopeParam?: string;
+  readonly scopeValue?: string;
+  readonly rootKey?: string;
+  readonly mapField?: string;
+  readonly extractField?: string;
+  readonly resultField?: string;
+  readonly mergeFields?: readonly string[];
+  readonly expandTilde?: boolean;
+}
+
+export interface ContractStateProjection {
+  readonly description?: string;
+  readonly fields?: Record<string, string>;
+  readonly operations?: Record<string, StateProjectionOperationMapping>;
+}
+
 export interface ContractOperationSpec {
   readonly required?: boolean;
   readonly feature?: string;
   readonly summary?: string;
-  readonly inputSchema?: Record<string, unknown>;
-  readonly outputSchema?: Record<string, unknown>;
+  readonly deprecated?: boolean;
+  readonly deprecationMessage?: string;
+  readonly errors?: readonly string[];
+  readonly inputSchema?: ContractJsonSchema;
+  readonly outputSchema?: ContractJsonSchema;
 }
 
 export interface ContractSpecification {
@@ -694,9 +770,12 @@ export interface ContractSpecification {
     readonly required?: readonly string[];
     readonly optional?: readonly string[];
   };
+  readonly models?: Record<string, ContractModelDef>;
+  readonly $defs?: Record<string, ContractModelDef>;
+  readonly errors?: readonly ContractErrorSpec[];
   readonly operations: Record<string, ContractOperationSpec>;
-  readonly stateProjection?: Record<string, unknown>;
-  readonly events?: ReadonlyArray<{ readonly type: string; readonly summary?: string }>;
+  readonly stateProjection?: ContractStateProjection;
+  readonly events?: readonly ContractEventSpec[];
   readonly aiHints?: Record<string, unknown>;
   readonly [key: string]: unknown;
 }
@@ -708,15 +787,47 @@ export interface TckAssertion {
   readonly enum?: readonly unknown[];
 }
 
+export interface TckFixture {
+  readonly id: string;
+  readonly title?: string;
+  readonly op: string;
+  readonly whenFeature?: string;
+  readonly params: Record<string, unknown>;
+  readonly expectOk?: boolean;
+  readonly result?: unknown;
+  readonly error?: SpiError;
+  readonly tags?: readonly string[];
+}
+
+export interface TckNegativeCheckSpec {
+  readonly id: string;
+  readonly title: string;
+  readonly op: string;
+  readonly whenFeature?: string;
+  readonly optional?: boolean;
+  readonly params?: Record<string, unknown>;
+  readonly expectErrorCode: SpiErrorCode | (string & {});
+}
+
+export interface TckCompositionCheckSpec {
+  readonly id: string;
+  readonly title: string;
+  readonly kind: 'pipeline-fail-fast-deny' | 'pipeline-fail-closed' | 'collection-isolation' | (string & {});
+  readonly op: string;
+  readonly params?: Record<string, unknown>;
+}
+
 export interface TckCheckSpec {
   readonly id: string;
   readonly title: string;
   readonly op: string;
   readonly whenFeature?: string;
+  readonly optional?: boolean;
   readonly params?: Record<string, unknown>;
   readonly expectOk: boolean;
-  readonly expectErrorCode?: SpiErrorCode;
+  readonly expectErrorCode?: SpiErrorCode | (string & {});
   readonly assertions?: readonly TckAssertion[];
+  readonly validateOutputSchema?: boolean;
   readonly repeat?: number;
   readonly maxDurationMs?: number;
 }
@@ -727,6 +838,10 @@ export interface TckSuite {
   readonly version?: string;
   readonly summary: string;
   readonly requiredFeatures?: readonly string[];
+  readonly validateOutputSchema?: boolean;
+  readonly fixtures?: readonly TckFixture[];
+  readonly negative?: readonly TckNegativeCheckSpec[];
+  readonly compositionChecks?: readonly TckCompositionCheckSpec[];
   readonly checks: readonly TckCheckSpec[];
 }
 

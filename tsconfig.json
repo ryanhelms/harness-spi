@@ -24,7 +24,7 @@
     "server/**/*.mts",
     "catalog/**/*.mts",
     "examples/**/*.mts",
-    "studio/build-studio.mts",
+    "studio/*.mts",
     "test/**/*.mts"
   ],
   "exclude": ["node_modules", "site", "dist", "assets"]
