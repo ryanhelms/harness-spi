@@ -1,7 +1,7 @@
 {
   "name": "harness-spi",
   "displayName": "Harness SPI",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "headline": "Open Service Provider Interface & HTTP-discoverable IoC framework for AI coding harnesses",
   "summary": "Vendor-neutral Plugin-to-Plugin IoC / DI, Extension Points, Pipelines, IPC, and Typed Events specification powered by an AI-optimized Cloudflare edge registry (D1 FTS5 + R2 + Vectorize v2), thin SDK + TCK plugin (MCP -> CLI -> HTTP), and interactive SEP-1865 MCP Apps Studio.",
   "marketplace": "ryanhelms/marketplace",
@@ -65,6 +65,11 @@
     }
   ],
   "releases": [
+    {
+      "version": "0.6.0",
+      "date": "2026-12-11",
+      "summary": "Added standard AI Voice & Style contract (voice-profile@0.1) with full TCK conformance suite, typed VoiceProfileV01 registry support, Studio Playground voice presets + live prose previews, and 4 zero-dependency TypeScript reference providers: ISO 24495-1:2023 Plain Language (iso-24495-plain-english), ASD-STE100 Simplified Technical English (asd-ste100), Executive BLUF (executive-bluf), and W3C COGA Clear Language (w3c-coga-clear) — verified end-to-end with pluggable swap & side-by-side output comparison tests."
+    },
     {
       "version": "0.5.0",
       "date": "2026-12-11",

@@ -36,7 +36,7 @@ import type { ContractValidationSubject, ValidationRuleResult } from '../lib/val
 // --- 1. Custom Generic Contract & Extended Registry Interface ---
 interface VoiceProfileV01
   extends SpiContractDef<
-    'voice-profile@0.1',
+    'custom-voice@0.1',
     'singleton',
     {
       'get-profile': SpiOperationDef<{ audience?: string }, { profileId: string; standard: string; maxSentenceWords: number }>;
@@ -47,7 +47,7 @@ interface VoiceProfileV01
   > {}
 
 interface CustomRegistry extends SpiContractRegistry {
-  'voice-profile@0.1': VoiceProfileV01;
+  'custom-voice@0.1': VoiceProfileV01;
 }
 
 // --- 2. Custom Pluggable SpiTransport Subclass ---
@@ -173,7 +173,7 @@ class RequireOwnerTagRule extends SpiValidationRule<ContractValidationSubject> {
 // --- 7. Custom Typed SingletonPort Subclass ---
 class VoiceProfilePort extends SingletonPort<VoiceProfileV01> {
   constructor(spi: HarnessSpiClient<CustomRegistry>) {
-    super('voice-profile@0.1', spi.container, { contractRange: '^0.1.0', requiredFeatures: ['get-profile'] });
+    super('custom-voice@0.1', spi.container, { contractRange: '^0.1.0', requiredFeatures: ['get-profile'] });
     this.withFallback(() => ({
       profileId: 'default-clear',
       standard: 'ISO-24495-1',
@@ -188,7 +188,7 @@ class VoiceProfilePort extends SingletonPort<VoiceProfileV01> {
 
 // --- 8. Custom Typed ExecProviderBase Subclass ---
 class PlainEnglishVoiceProvider extends ExecProviderBase<VoiceProfileV01> {
-  override readonly contract = 'voice-profile@0.1' as const;
+  override readonly contract = 'custom-voice@0.1' as const;
   override readonly contractVersion = '0.1.0';
   override readonly id = 'iso-plain-english-voice';
   override readonly features = ['get-profile'] as const;
@@ -235,7 +235,7 @@ test('Extensible TypeScript Client: custom SpiTransport, SpiPipelineStrategy, Sp
     });
 
     const syntheticContract: ContractSpecification = {
-      id: 'voice-profile@0.1',
+      id: 'custom-voice@0.1',
       name: 'AI Voice Profile',
       version: '0.1.0',
       spiVersion: '0.2',
@@ -252,7 +252,7 @@ test('Extensible TypeScript Client: custom SpiTransport, SpiPipelineStrategy, Sp
     };
     const syntheticTck = {
       spiVersion: '0.2',
-      contract: 'voice-profile@0.1',
+      contract: 'custom-voice@0.1',
       version: '0.1.0',
       summary: 'Voice TCK',
       requiredFeatures: ['get-profile'],
@@ -262,8 +262,8 @@ test('Extensible TypeScript Client: custom SpiTransport, SpiPipelineStrategy, Sp
       ],
     };
     const uriDocs = new Map<string, unknown>([
-      ['mem://voice-profile@0.1', syntheticContract],
-      ['mem://voice-profile@0.1.tck', syntheticTck],
+      ['mem://custom-voice@0.1', syntheticContract],
+      ['mem://custom-voice@0.1.tck', syntheticTck],
     ]);
 
     const tracer = new TracingMiddleware();
@@ -281,7 +281,7 @@ test('Extensible TypeScript Client: custom SpiTransport, SpiPipelineStrategy, Sp
     // Register a provider descriptor using our brand-new custom `memory-map` transport!
     registerProvider(
       {
-        contract: 'voice-profile@0.1',
+        contract: 'custom-voice@0.1',
         contractVersion: '0.1.0',
         id: 'mem-voice-provider',
         priority: 150,
@@ -301,8 +301,8 @@ test('Extensible TypeScript Client: custom SpiTransport, SpiPipelineStrategy, Sp
     assert.equal(voiceRes.result?.profileId, 'mem-developer');
     assert.equal(voiceRes.result?.maxSentenceWords, 18);
     assert.deepEqual(tracer.trace, [
-      'before:voice-profile@0.1:mem-voice-provider:get-profile',
-      'after:voice-profile@0.1:mem-voice-provider:ok',
+      'before:custom-voice@0.1:mem-voice-provider:get-profile',
+      'after:custom-voice@0.1:mem-voice-provider:ok',
     ]);
 
     // 4. Custom SpiPipelineStrategy (quorum-approve) executes via HarnessSpiClient.builder().withInjectedProvider(...)!
@@ -326,19 +326,19 @@ test('Extensible TypeScript Client: custom SpiTransport, SpiPipelineStrategy, Sp
     assert.equal(quorumWithVotes.stages.length, 3);
 
     // 5. Custom SpiUriSchemeHandler (`mem://`) + Custom SpiValidationRule (`require-iso-tag`)!
-    const badVal = await spi.validator.contract('mem://voice-profile@0.1');
+    const badVal = await spi.validator.contract('mem://custom-voice@0.1');
     assert.equal(badVal.ok, false);
     assert.ok(badVal.errors.some((e) => e.includes('[require-iso-tag]')));
 
-    uriDocs.set('mem://voice-profile@0.1', { ...syntheticContract, tags: ['voice', 'plain-english', 'iso'] });
-    const goodVal = await spi.validator.contract('mem://voice-profile@0.1');
+    uriDocs.set('mem://custom-voice@0.1', { ...syntheticContract, tags: ['voice', 'plain-english', 'iso'] });
+    const goodVal = await spi.validator.contract('mem://custom-voice@0.1');
     assert.equal(goodVal.ok, true, JSON.stringify(goodVal));
     assert.equal(goodVal.locationKind, 'memory-custom');
 
     // 6. Typed ExecProviderBase subclass handles NDJSON stdio + UNSUPPORTED_OP automatically!
     const provider = new PlainEnglishVoiceProvider();
     const desc = provider.buildDescriptor();
-    assert.equal(desc.contract, 'voice-profile@0.1');
+    assert.equal(desc.contract, 'custom-voice@0.1');
     assert.equal(desc.contractVersion, '0.1.0');
     assert.equal(desc.transport, 'exec');
 
@@ -349,8 +349,8 @@ test('Extensible TypeScript Client: custom SpiTransport, SpiPipelineStrategy, Sp
       outBuf += c.toString('utf8');
     });
     const stdioDone = provider.serveStdio(input, output);
-    input.write(`${JSON.stringify({ spi: '0.2', id: 'r1', contract: 'voice-profile@0.1', op: 'get-profile', params: { audience: 'executive' } })}\n`);
-    input.write(`${JSON.stringify({ spi: '0.2', id: 'r2', contract: 'voice-profile@0.1', op: 'unknown-op', params: {} })}\n`);
+    input.write(`${JSON.stringify({ spi: '0.2', id: 'r1', contract: 'custom-voice@0.1', op: 'get-profile', params: { audience: 'executive' } })}\n`);
+    input.write(`${JSON.stringify({ spi: '0.2', id: 'r2', contract: 'custom-voice@0.1', op: 'unknown-op', params: {} })}\n`);
     input.end();
     await stdioDone;
 
@@ -362,8 +362,8 @@ test('Extensible TypeScript Client: custom SpiTransport, SpiPipelineStrategy, Sp
     assert.equal(lines[1].error.code, 'UNSUPPORTED_OP');
 
     // 7. Strongly-typed SpiEventBus<CustomRegistry> creates typed CloudEvents
-    const evt = spi.events.create('voice-profile@0.1', 'profile.updated', { profileId: 'iso-plain-exec' });
-    assert.equal(evt.contract, 'voice-profile@0.1');
+    const evt = spi.events.create('custom-voice@0.1', 'profile.updated', { profileId: 'iso-plain-exec' });
+    assert.equal(evt.contract, 'custom-voice@0.1');
     assert.equal(evt.type, 'profile.updated');
     assert.equal(evt.data.profileId, 'iso-plain-exec');
   } finally {

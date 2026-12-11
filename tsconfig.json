@@ -23,6 +23,7 @@
     "scripts/**/*.mts",
     "server/**/*.mts",
     "catalog/**/*.mts",
+    "examples/**/*.mts",
     "studio/build-studio.mts",
     "test/**/*.mts"
   ],

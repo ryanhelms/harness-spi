@@ -80,6 +80,10 @@ function evaluateAssertions(result: unknown, assertions: readonly TckAssertion[]
       failures.push(`Expected "${a.path}" to be a boolean (got ${typeof val})`);
     } else if (a.type === 'string' && typeof val !== 'string') {
       failures.push(`Expected "${a.path}" to be a string (got ${typeof val})`);
+    } else if (a.type === 'number' && typeof val !== 'number') {
+      failures.push(`Expected "${a.path}" to be a number (got ${typeof val})`);
+    } else if (a.type === 'integer' && (typeof val !== 'number' || !Number.isInteger(val))) {
+      failures.push(`Expected "${a.path}" to be an integer (got ${JSON.stringify(val)})`);
     }
     if (Array.isArray(a.enum) && !a.enum.includes(val)) {
       failures.push(`Expected "${a.path}" to be one of [${a.enum.join(', ')}] (got ${JSON.stringify(val)})`);

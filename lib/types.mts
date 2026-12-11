@@ -151,6 +151,98 @@ export interface AgentMessagingV1
     }
   > {}
 
+export interface VoiceProfileSpec {
+  readonly profileId: string;
+  readonly name: string;
+  readonly standard: string;
+  readonly version?: string;
+  readonly tone: string;
+  readonly pace: 'brisk' | 'measured' | 'deliberate' | 'relaxed' | (string & {});
+  readonly readingGradeTarget: number;
+  readonly maxSentenceWords: number;
+  readonly activeVoiceRequired: boolean;
+  readonly jargonPolicy: 'ban-unless-defined' | 'controlled-dictionary' | 'plain-everyday' | 'domain-precise' | (string & {});
+  readonly formattingRules: string[];
+  readonly principles: string[];
+}
+
+export interface VoiceDirectivesResult {
+  readonly profileId: string;
+  readonly standard: string;
+  readonly systemPrompt: string;
+  readonly doRules: string[];
+  readonly dontRules: string[];
+  readonly checklist: string[];
+}
+
+export interface VoiceTextMetrics {
+  readonly wordCountBefore: number;
+  readonly wordCountAfter: number;
+  readonly sentenceCountBefore: number;
+  readonly sentenceCountAfter: number;
+  readonly avgSentenceWordsBefore: number;
+  readonly avgSentenceWordsAfter: number;
+  readonly estimatedGradeBefore: number;
+  readonly estimatedGradeAfter: number;
+  readonly readingTimeSecAfter: number;
+}
+
+export interface VoiceTransformResult {
+  readonly profileId: string;
+  readonly standard: string;
+  readonly originalText: string;
+  readonly transformedText: string;
+  readonly appliedRules: string[];
+  readonly metrics: VoiceTextMetrics;
+}
+
+export interface VoiceAuditViolation {
+  readonly ruleId: string;
+  readonly severity: 'info' | 'warn' | 'error';
+  readonly message: string;
+  readonly excerpt?: string;
+  readonly suggestion?: string;
+}
+
+export interface VoiceAuditResult {
+  readonly profileId: string;
+  readonly standard: string;
+  readonly score: number;
+  readonly passed: boolean;
+  readonly violations: VoiceAuditViolation[];
+  readonly metrics: {
+    readonly wordCount: number;
+    readonly sentenceCount: number;
+    readonly avgSentenceWords: number;
+    readonly maxSentenceWordsFound: number;
+    readonly estimatedGrade: number;
+  };
+}
+
+export interface VoiceProfileV01
+  extends SpiContractDef<
+    'voice-profile@0.1',
+    'singleton',
+    {
+      'get-profile': SpiOperationDef<Record<string, never>, VoiceProfileSpec>;
+      'render-directives': SpiOperationDef<
+        { audience?: string; channel?: string; task?: string; intensity?: number },
+        VoiceDirectivesResult
+      >;
+      'transform-text': SpiOperationDef<
+        { text: string; audience?: string; contentType?: string },
+        VoiceTransformResult
+      >;
+      'audit-text': SpiOperationDef<
+        { text: string; contentType?: string },
+        VoiceAuditResult
+      >;
+    },
+    {
+      'profile.updated': { profileId: string; standard: string };
+    }
+  > {}
+
 // Open Declaration-Mergeable Contract Registry!
 // Third-party plugins can augment this interface via `declare module 'harness-spi/types'` to get
 // 100% compile-time typed operations, params, results, and events on HarnessSpiClient & SpiContainer.
@@ -160,6 +252,7 @@ export interface SpiContractRegistry {
   'harness-catalog@1': HarnessCatalogV1;
   'context-provider@1': ContextProviderV1;
   'agent-messaging@1': AgentMessagingV1;
+  'voice-profile@0.1': VoiceProfileV01;
 }
 
 export type ContractRegistryMap<T = any> = { [K in keyof T]: SpiContractDef<any, any, any, any> };

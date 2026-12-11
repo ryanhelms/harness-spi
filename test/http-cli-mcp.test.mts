@@ -84,7 +84,7 @@ test('HTTP Base Access Model: discovery, AI search, ?fields/?lang, /bundle, Acce
     const client = createCatalogClient({ env });
     const disc1 = await client.discoverCatalogs();
     assert.equal(disc1.ok, true);
-    assert.equal(disc1.contracts.length, 5);
+    assert.equal(disc1.contracts.length, 6);
     const c1 = await client.getContract('harness-discovery@1');
     assert.equal(c1.ok, true);
     await client.fetchJsonAcrossCatalogs('/v0.1/search-index.json');
@@ -172,7 +172,7 @@ test('End-to-end MCP -> CLI -> HTTP stack & SEP-1865 MCP Apps Studio resources/e
 
     const studioOut = byId.get(5).result.structuredContent;
     assert.equal(studioOut.catalog.ok, true);
-    assert.equal(studioOut.catalog.contracts.length, 5);
+    assert.equal(studioOut.catalog.contracts.length, 6);
 
     const searchOut = byId.get(6).result.structuredContent;
     assert.equal(searchOut.search.ok, true);

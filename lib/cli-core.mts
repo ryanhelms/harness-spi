@@ -511,7 +511,7 @@ export async function runCliAction(
         const mockContainer = createSpiContainer({
           env,
           workspaceRoot,
-          caller: 'harness-spi-playground@0.5.0',
+          caller: 'harness-spi-playground@0.6.0',
           injected: {
             [channel]: {
               id: 'inline-mock',
@@ -547,7 +547,7 @@ export async function runCliAction(
             },
           };
         }
-        const container = createSpiContainer({ env, workspaceRoot, caller: 'harness-spi-playground@0.5.0' });
+        const container = createSpiContainer({ env, workspaceRoot, caller: 'harness-spi-playground@0.6.0' });
         const out = await container.invokeDescriptor(target, op, params);
         execOk = out.ok;
         resolvedProvider = target.id;
@@ -558,7 +558,7 @@ export async function runCliAction(
         errorObj = out.error ?? null;
         rawResult = out as unknown as Record<string, unknown>;
       } else {
-        const container = createSpiContainer({ env, workspaceRoot, caller: 'harness-spi-playground@0.5.0' });
+        const container = createSpiContainer({ env, workspaceRoot, caller: 'harness-spi-playground@0.6.0' });
         if (cardinality === 'collection') {
           const out = await container.invokeCollection(channel, op, params, { contractRange });
           execOk = out.ok;
@@ -748,7 +748,7 @@ export async function runCliAction(
       const ev = createSpiEvent({
         contract: args.contract,
         type: args.type || 'instruction.changed',
-        source: 'harness-spi-studio@0.5.0',
+        source: 'harness-spi-studio@0.6.0',
         subject: args.subject || null,
         data: args.data || { scope: 'global', harness: 'claude', synthetic: true },
       });

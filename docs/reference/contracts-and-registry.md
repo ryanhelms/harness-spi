@@ -5,7 +5,7 @@ description: Standard v0.1 contract catalog, Cloudflare D1/R2/Vectorize endpoint
 status: stable
 tags: [reference, contracts, http, api, cloudflare, vectorize, d1, r2]
 generated:
-  by: harness-spi/0.2.0
+  by: harness-spi/0.6.0
   at: "2026-12-11T11:00:00Z"
 stale_after: "2027-06-11T00:00:00Z"
 ---
@@ -21,6 +21,7 @@ stale_after: "2027-06-11T00:00:00Z"
 | `harness-catalog@1` | `collection` | `fail-open` | Declarative extension point contributing new harness definitions |
 | `context-provider@1` | `collection` | `fail-open` | Multi-plugin token-budgeted `SessionStart` context enrichment |
 | `agent-messaging@1` | `singleton` + `ipc` + `events` | `fail-open` | Decoupled inter-agent messaging over Unix sockets, NATS, or MCP bridges |
+| `voice-profile@0.1` | `singleton` + `events` | `fail-open` | Pluggable AI communication voice, tone, pace, and writing standards (`ISO 24495-1`, `ASD-STE100`, `BLUF`, `W3C COGA`) |
 
 ## Production HTTP Endpoints (`https://harness-spi.helms.ai`)
 

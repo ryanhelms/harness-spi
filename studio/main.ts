@@ -60,7 +60,7 @@ interface StudioState {
   loading: boolean;
 }
 
-const app = new App({ name: 'Harness SPI Studio', version: '0.5.0' }, {});
+const app = new App({ name: 'Harness SPI Studio', version: '0.6.0' }, {});
 
 let historySeq = 1;
 
@@ -137,6 +137,30 @@ function sampleParamsForOp(contractId: string, opName: string, opDef?: any): Rec
   if (contractId === 'agent-messaging@1' && opName === 'send') {
     return { to: 'codex', body: 'Hello from Harness SPI Studio Playground' };
   }
+  if (contractId === 'voice-profile@0.1') {
+    if (opName === 'get-profile') return {};
+    if (opName === 'render-directives') {
+      return {
+        audience: 'software engineers',
+        channel: 'cli',
+        task: 'explain how to verify and roll back a failed production deployment',
+        intensity: 1.0,
+      };
+    }
+    if (opName === 'transform-text') {
+      return {
+        text: 'Prior to commencing the deployment procedure, it is important to note that personnel must utilize the verification script in order to ascertain whether the configuration was validated properly — because in the event that any check fails, the rollback pipeline will be automatically triggered to facilitate rapid remediation.',
+        audience: 'developers',
+        contentType: 'procedural',
+      };
+    }
+    if (opName === 'audit-text') {
+      return {
+        text: 'Please be advised that at this point in time personnel are required to utilize the verification script prior to commencing a deployment, and could potentially circle back later to conduct an evaluation of the remediation.',
+        contentType: 'procedural',
+      };
+    }
+  }
   const props = opDef?.inputSchema?.properties || {};
   const sample: Record<string, unknown> = {};
   for (const [k, def] of Object.entries<any>(props)) {
@@ -181,6 +205,63 @@ function sampleOutputForOp(contractId: string, opName: string, opDef?: any): Rec
   if (contractId === 'agent-messaging@1') {
     if (opName === 'status') return { connected: true, identity: 'mock-agent', transport: 'mock' };
     if (opName === 'send') return { delivered: true, messageId: 'msg_mock_1' };
+  }
+  if (contractId === 'voice-profile@0.1') {
+    if (opName === 'get-profile') {
+      return {
+        profileId: 'mock-voice',
+        name: 'Mock Voice Profile',
+        standard: 'Custom Mock Style',
+        tone: 'neutral',
+        pace: 'measured',
+        readingGradeTarget: 8,
+        maxSentenceWords: 18,
+        activeVoiceRequired: true,
+        jargonPolicy: 'plain-everyday',
+        formattingRules: ['Keep sentences short.'],
+        principles: ['Be clear and direct.'],
+      };
+    }
+    if (opName === 'render-directives') {
+      return {
+        profileId: 'mock-voice',
+        standard: 'Custom Mock Style',
+        systemPrompt: 'Write clearly and concisely.',
+        doRules: ['Use active voice.'],
+        dontRules: ['Avoid jargon.'],
+        checklist: ['Is the main point first?'],
+      };
+    }
+    if (opName === 'transform-text') {
+      return {
+        profileId: 'mock-voice',
+        standard: 'Custom Mock Style',
+        originalText: 'Sample input.',
+        transformedText: 'Run the check script before you deploy. If it fails, rollback runs automatically.',
+        appliedRules: ['MOCK-SIMPLIFY'],
+        metrics: {
+          wordCountBefore: 48,
+          wordCountAfter: 14,
+          sentenceCountBefore: 1,
+          sentenceCountAfter: 2,
+          avgSentenceWordsBefore: 48,
+          avgSentenceWordsAfter: 7,
+          estimatedGradeBefore: 18.2,
+          estimatedGradeAfter: 5.4,
+          readingTimeSecAfter: 4,
+        },
+      };
+    }
+    if (opName === 'audit-text') {
+      return {
+        profileId: 'mock-voice',
+        standard: 'Custom Mock Style',
+        score: 88,
+        passed: true,
+        violations: [],
+        metrics: { wordCount: 20, sentenceCount: 2, avgSentenceWords: 10, maxSentenceWordsFound: 12, estimatedGrade: 7.2 },
+      };
+    }
   }
   const props = opDef?.outputSchema?.properties || {};
   const sample: Record<string, unknown> = {};
@@ -239,7 +320,7 @@ async function switchPlaygroundContract(contractId: string, preferredProvider?: 
   else state.playgroundProvider = 'auto';
   const spec = await ensureContractLoaded(contractId);
   const ops = Object.keys(spec?.operations || {});
-  const firstOp = ops[0] || 'detect';
+  const firstOp = contractId === 'voice-profile@0.1' && ops.includes('transform-text') ? 'transform-text' : ops[0] || 'detect';
   selectPlaygroundOp(contractId, firstOp, true);
   render();
 }
@@ -490,6 +571,22 @@ function renderGraph(): string {
   `;
 }
 
+function renderVoicePreviewBlock(output: any): string {
+  if (!output || typeof output !== 'object') return '';
+  if (typeof output.transformedText === 'string') {
+    const m = output.metrics || {};
+    const stats =
+      m.wordCountBefore !== undefined
+        ? `<div class="muted" style="margin-bottom:6px">${esc(output.standard || '')} · Words: <strong>${esc(m.wordCountBefore)} → ${esc(m.wordCountAfter)}</strong> · Avg/sent: <strong>${esc(m.avgSentenceWordsBefore)} → ${esc(m.avgSentenceWordsAfter)}</strong> · Grade: <strong>${esc(m.estimatedGradeBefore)} → ${esc(m.estimatedGradeAfter)}</strong></div>`
+        : '';
+    return `<div style="border:1px solid var(--accent);border-radius:8px;padding:10px;background:rgba(99,102,241,.07)">${stats}<div style="white-space:pre-wrap;line-height:1.5;font-size:13px">${esc(output.transformedText)}</div></div>`;
+  }
+  if (typeof output.systemPrompt === 'string') {
+    return `<div style="border:1px solid var(--accent);border-radius:8px;padding:10px;background:rgba(99,102,241,.07)"><div class="muted" style="margin-bottom:4px">System Prompt (${esc(output.standard || '')})</div><div style="white-space:pre-wrap;line-height:1.45;font-size:12.5px">${esc(output.systemPrompt)}</div></div>`;
+  }
+  return '';
+}
+
 function renderPlayground(): string {
   const allProviders: any[] = state.providers?.providers || [];
   const contracts = [
@@ -597,6 +694,7 @@ function renderPlayground(): string {
         </div>
         ${inVal && !inVal.ok ? `<div class="pill warn">Input validation: ${esc(inVal.errors.join('; '))}</div>` : ''}
         ${outVal && !outVal.ok ? `<div class="pill err">Output schema errors: ${esc(outVal.errors.join('; '))}</div>` : ''}
+        ${!run.error ? renderVoicePreviewBlock(run.output) : ''}
         ${run.error ? `<pre class="code">${esc(JSON.stringify(run.error, null, 2))}</pre>` : `<pre class="code">${esc(JSON.stringify(run.output, null, 2))}</pre>`}
       </div>`;
   }
@@ -651,6 +749,7 @@ function renderPlayground(): string {
                   ${canPin ? `<button class="btn sm" data-pin-provider="${esc(cmp.contract)}|${esc(r.provider)}">Pin Winner</button>` : ''}
                 </div>
                 ${r.schemaErrors?.length ? `<div class="muted" style="color:var(--err)">${esc(r.schemaErrors.join('; '))}</div>` : ''}
+                ${r.ok ? renderVoicePreviewBlock(r.output) : ''}
                 <pre class="code">${esc(JSON.stringify(r.ok ? r.output : r.error, null, 2))}</pre>
               </div>`;
             })
