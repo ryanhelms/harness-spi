@@ -9,7 +9,7 @@ import { runCliAction } from '../lib/cli-core.mts';
 import { HarnessSpiClient } from '../lib/client.mts';
 import { writeUserBindings } from '../lib/container.mts';
 import { runTckVerification } from '../lib/tck.mts';
-import type { VoiceTransformResult } from '../lib/types.mts';
+import type { VoiceAuditResult, VoiceTransformResult } from '../lib/types.mts';
 import { startCatalogServer } from '../server/node-server.mts';
 
 const SAMPLE_COMPLEX_INPUT =
@@ -59,7 +59,7 @@ test('voice-profile@0.1: all 4 standards pass live HTTP-fetched TCK and produce 
     assert.equal(cmpTransform.summary.identicalOutputs, false);
 
     const byProvider = new Map<string, VoiceTransformResult>(
-      cmpTransform.runs.map((r: { provider: string; output: VoiceTransformResult }) => [r.provider, r.output]),
+      cmpTransform.runs.map((r) => [r.provider, r.output as VoiceTransformResult]),
     );
 
     const iso = byProvider.get('iso-24495-plain-english')!;
@@ -120,8 +120,9 @@ test('voice-profile@0.1: all 4 standards pass live HTTP-fetched TCK and produce 
     assert.equal(cmpAudit.summary.succeeded, 4);
     assert.equal(cmpAudit.summary.allSchemaValid, true);
     for (const run of cmpAudit.runs) {
-      assert.ok(run.output.violations.length >= 3, `Expected audit violations from ${run.provider}`);
-      assert.ok(run.output.score < 75, `Expected low score on bureaucratic input from ${run.provider}`);
+      const audit = run.output as VoiceAuditResult;
+      assert.ok(audit.violations.length >= 3, `Expected audit violations from ${run.provider}`);
+      assert.ok(audit.score < 75, `Expected low score on bureaucratic input from ${run.provider}`);
     }
 
     // 6. Prove zero-code-change consumer swap via typed HarnessSpiClient + bindings

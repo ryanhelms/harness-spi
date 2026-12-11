@@ -35,17 +35,17 @@ export interface ParsedContractRef {
   readonly contractRange: string | null;
 }
 
-interface CoreVer {
+export interface SemverCore {
   readonly major: number;
   readonly minor: number;
   readonly patch: number;
   readonly prerelease: readonly string[];
 }
 
-interface Comparator {
+export interface SemverComparator {
   readonly op: '=' | '>' | '>=' | '<' | '<=';
-  readonly ver: CoreVer;
-  readonly any?: boolean;
+  readonly ver: SemverCore;
+  readonly wildcard?: boolean;
 }
 
 export function parseSemver(input: unknown): ParsedSemver | null {
@@ -84,7 +84,7 @@ function comparePreIdentifiers(a: readonly string[], b: readonly string[]): numb
   return 0;
 }
 
-export function compareSemver(a: string | CoreVer | null | undefined, b: string | CoreVer | null | undefined): number {
+export function compareSemver(a: string | SemverCore | null | undefined, b: string | SemverCore | null | undefined): number {
   const pa = typeof a === 'string' ? parseSemver(a) : a;
   const pb = typeof b === 'string' ? parseSemver(b) : b;
   if (!pa || !pb) return 0;
@@ -99,7 +99,7 @@ export function compareSemver(a: string | CoreVer | null | undefined, b: string 
   return comparePreIdentifiers(aPre, bPre);
 }
 
-export function semverEpoch(version: string | CoreVer | null | undefined): string | null {
+export function semverEpoch(version: string | SemverCore | null | undefined): string | null {
   const sv = typeof version === 'string' ? parseSemver(version) : version;
   if (!sv) return null;
   return sv.major > 0 ? String(sv.major) : `0.${sv.minor}`;
@@ -129,7 +129,7 @@ export function channelToDefaultRange(contractId: unknown): string | null {
   return def ? `^${def}` : null;
 }
 
-export function contractVersionMatchesChannel(contractId: unknown, version: string | CoreVer | null | undefined): boolean {
+export function contractVersionMatchesChannel(contractId: unknown, version: string | SemverCore | null | undefined): boolean {
   const ep = parseContractEpoch(contractId);
   const sv = typeof version === 'string' ? parseSemver(version) : version;
   if (!ep || !sv) return false;
@@ -149,7 +149,7 @@ function isWild(part: string | undefined): boolean {
   return part === undefined || part === '' || part === '*' || part === 'x' || part === 'X';
 }
 
-function makeVer(major: number, minor = 0, patch = 0, prerelease: readonly string[] = []): CoreVer {
+function makeVer(major: number, minor = 0, patch = 0, prerelease: readonly string[] = []): SemverCore {
   return { major, minor, patch, prerelease };
 }
 
@@ -180,10 +180,10 @@ function parsePartial(str: string): PartialVer | null {
   };
 }
 
-function expandComparatorToken(token: string): Comparator[] | null {
+function expandComparatorToken(token: string): SemverComparator[] | null {
   const trimmed = token.trim();
   if (!trimmed || trimmed === '*' || trimmed === 'x' || trimmed === 'X') {
-    return [{ op: '>=', ver: makeVer(0, 0, 0), any: true }];
+    return [{ op: '>=', ver: makeVer(0, 0, 0), wildcard: true }];
   }
   const m = trimmed.match(COMP_TOKEN_RE);
   if (!m) return null;
@@ -192,9 +192,9 @@ function expandComparatorToken(token: string): Comparator[] | null {
   if (!p) return null;
 
   if (op === '^') {
-    if (p.majorWild) return [{ op: '>=', ver: makeVer(0, 0, 0), any: true }];
+    if (p.majorWild) return [{ op: '>=', ver: makeVer(0, 0, 0), wildcard: true }];
     const lower = makeVer(p.major, p.minor, p.patch, p.prerelease);
-    let upper: CoreVer;
+    let upper: SemverCore;
     if (p.major > 0) upper = makeVer(p.major + 1, 0, 0);
     else if (!p.minorWild && p.minor > 0) upper = makeVer(0, p.minor + 1, 0);
     else if (!p.minorWild && !p.patchWild) upper = makeVer(0, 0, p.patch + 1);
@@ -207,7 +207,7 @@ function expandComparatorToken(token: string): Comparator[] | null {
   }
 
   if (op === '~') {
-    if (p.majorWild) return [{ op: '>=', ver: makeVer(0, 0, 0), any: true }];
+    if (p.majorWild) return [{ op: '>=', ver: makeVer(0, 0, 0), wildcard: true }];
     const lower = makeVer(p.major, p.minor, p.patch, p.prerelease);
     const upper = p.minorWild ? makeVer(p.major + 1, 0, 0) : makeVer(p.major, p.minor + 1, 0);
     return [
@@ -217,7 +217,7 @@ function expandComparatorToken(token: string): Comparator[] | null {
   }
 
   if (p.majorWild) {
-    return op === '=' || op === '>=' || op === '<=' ? [{ op: '>=', ver: makeVer(0, 0, 0), any: true }] : null;
+    return op === '=' || op === '>=' || op === '<=' ? [{ op: '>=', ver: makeVer(0, 0, 0), wildcard: true }] : null;
   }
 
   if (p.minorWild) {
@@ -237,7 +237,7 @@ function expandComparatorToken(token: string): Comparator[] | null {
   return [{ op, ver: makeVer(p.major, p.minor, p.patch, p.prerelease) }];
 }
 
-function parseComparatorSet(setStr: string): Comparator[] | null {
+function parseComparatorSet(setStr: string): SemverComparator[] | null {
   const trimmed = String(setStr || '').trim();
   if (!trimmed) return null;
 
@@ -246,7 +246,7 @@ function parseComparatorSet(setStr: string): Comparator[] | null {
     const low = parsePartial(hyphen[1] ?? '');
     const high = parsePartial(hyphen[2] ?? '');
     if (!low || !high || low.majorWild || high.majorWild) return null;
-    const comps: Comparator[] = [{ op: '>=', ver: makeVer(low.major, low.minor, low.patch, low.prerelease) }];
+    const comps: SemverComparator[] = [{ op: '>=', ver: makeVer(low.major, low.minor, low.patch, low.prerelease) }];
     if (high.minorWild) comps.push({ op: '<', ver: makeVer(high.major + 1, 0, 0) });
     else if (high.patchWild) comps.push({ op: '<', ver: makeVer(high.major, high.minor + 1, 0) });
     else comps.push({ op: '<=', ver: makeVer(high.major, high.minor, high.patch, high.prerelease) });
@@ -254,7 +254,7 @@ function parseComparatorSet(setStr: string): Comparator[] | null {
   }
 
   const tokens = trimmed.split(/\s+/).filter(Boolean);
-  const comps: Comparator[] = [];
+  const comps: SemverComparator[] = [];
   for (const tok of tokens) {
     const expanded = expandComparatorToken(tok);
     if (!expanded) return null;
@@ -263,19 +263,19 @@ function parseComparatorSet(setStr: string): Comparator[] | null {
   return comps.length > 0 ? comps : null;
 }
 
-export function parseSemverRange(rangeStr: unknown): Comparator[][] | null {
+export function parseSemverRange(rangeStr: unknown): SemverComparator[][] | null {
   if (typeof rangeStr !== 'string' || !rangeStr.trim()) return null;
   const sets = rangeStr.split('||').map((s) => parseComparatorSet(s));
   if (sets.some((s) => s === null)) return null;
-  return sets as Comparator[][];
+  return sets as SemverComparator[][];
 }
 
 export function isValidSemverRange(rangeStr: unknown): boolean {
   return parseSemverRange(rangeStr) !== null;
 }
 
-function testComparator(sv: CoreVer, comp: Comparator): boolean {
-  if (comp.any) return true;
+function testComparator(sv: SemverCore, comp: SemverComparator): boolean {
+  if (comp.wildcard) return true;
   const cmp = compareSemver(sv, comp.ver);
   if (comp.op === '=') return cmp === 0;
   if (comp.op === '>') return cmp > 0;
@@ -286,7 +286,7 @@ function testComparator(sv: CoreVer, comp: Comparator): boolean {
 }
 
 export function satisfiesSemver(
-  version: string | CoreVer | null | undefined,
+  version: string | SemverCore | null | undefined,
   rangeStr: string,
   { includePrerelease = false }: { includePrerelease?: boolean } = {},
 ): boolean {

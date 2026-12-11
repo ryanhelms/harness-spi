@@ -71,23 +71,18 @@ export function buildBaseObjects(): BaseObjectArtifact[] {
           filename: 'port-consumer.mts',
           code: `// Base Object: Strictly-Typed Generic Singleton Consumer Port with HarnessSpiClient & Built-In Fallback
 import { HarnessSpiClient, SingletonPort } from 'harness-spi/client';
-import type { HarnessDiscoveryV1 } from 'harness-spi/types';
+import type { HarnessDiscoveryV1, SingletonInvocationResult } from 'harness-spi/types';
 
 export class HarnessDiscoveryPort extends SingletonPort<HarnessDiscoveryV1> {
   constructor(spi: HarnessSpiClient) {
-    super(spi.container, 'harness-discovery@1', {
+    super('harness-discovery@1', spi.container, {
       contractRange: '^1.0.0',
       requiredFeatures: ['detect'],
       failMode: 'fail-open',
     });
-    this.withFallback('detect', async () => ({
-      detectedIds: ['claude'],
-      harnesses: {},
-      updatedAt: null,
-    }));
   }
 
-  async detectGlobal() {
+  async detectGlobal(): Promise<SingletonInvocationResult<HarnessDiscoveryV1['operations']['detect']['result']>> {
     return this.invoke('detect', { scope: 'global' });
   }
 }
@@ -333,8 +328,16 @@ func RunProvider(providerID string, handlers map[string]func(map[string]any) (an
         ts: {
           filename: 'collection-host.mts',
           code: `import { HarnessSpiClient } from 'harness-spi/client';
+import type { CollectionInvocationItem } from 'harness-spi/types';
 
-export async function collectHarnessDefinitions(spi: HarnessSpiClient) {
+export interface CollectedHarnessDefinitions {
+  readonly ok: true;
+  readonly definitions: Array<Record<string, unknown>>;
+  readonly contributors: string[];
+  readonly warnings: CollectionInvocationItem<{ definitions: Array<Record<string, unknown>> }>[];
+}
+
+export async function collectHarnessDefinitions(spi: HarnessSpiClient): Promise<CollectedHarnessDefinitions> {
   const catalogPort = spi.collection('harness-catalog@1');
   const out = await catalogPort.invoke('list-definitions', {});
   return {
@@ -402,10 +405,15 @@ export async function collectHarnessDefinitions(spi: HarnessSpiClient) {
         ts: {
           filename: 'policy-pipeline.mts',
           code: `import { HarnessSpiClient } from 'harness-spi/client';
+import type { PipelineInvocationResult, PolicyVerdict } from 'harness-spi/types';
 
-export async function evaluateCommandPolicy(spi: HarnessSpiClient, command: string, cwd?: string) {
-  const guard = spi.pipeline('policy-guard@1', { failMode: 'fail-closed' });
-  return guard.invoke('evaluate-command', { command, cwd }, { policy: 'fail-fast-deny' });
+export async function evaluateCommandPolicy(
+  spi: HarnessSpiClient,
+  command: string,
+  cwd?: string,
+): Promise<PipelineInvocationResult<PolicyVerdict>> {
+  const guard = spi.pipeline('policy-guard@1', { policy: 'fail-fast-deny', failMode: 'fail-closed' });
+  return guard.invoke('evaluate-command', { command, cwd });
 }
 `,
         },

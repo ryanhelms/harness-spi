@@ -108,6 +108,29 @@ export interface ContractVersionEntry {
   readonly tckSha256?: string | null;
 }
 
+export interface InstallLocalContractSuccess {
+  readonly ok: true;
+  readonly scope: 'user' | 'workspace';
+  readonly contract: string;
+  readonly version: string;
+  readonly installDir: string;
+  readonly resolvedContractUri: string;
+  readonly resolvedTckUri: string | null;
+  readonly resolvedVersionsUri: string;
+}
+
+export interface InstallLocalContractFailure {
+  readonly ok: false;
+  readonly error: string;
+}
+
+export type InstallLocalContractResult = InstallLocalContractSuccess | InstallLocalContractFailure;
+
+export interface InstallLocalContractOptions {
+  readonly scope?: 'user' | 'workspace';
+  readonly workspaceRoot?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}
 export interface FetchVersionsResult {
   readonly ok: boolean;
   readonly spiVersion?: string;
@@ -1142,8 +1165,8 @@ export class ContractUriResolver {
 
   installLocal(
     sourceDirOrFile: string,
-    opts: { readonly scope?: 'user' | 'workspace'; readonly workspaceRoot?: string; readonly env?: NodeJS.ProcessEnv } = {},
-  ): ReturnType<typeof installLocalContract> {
+    opts: InstallLocalContractOptions = {},
+  ): InstallLocalContractResult {
     return installLocalContract(sourceDirOrFile, {
       scope: opts.scope ?? 'user',
       workspaceRoot: opts.workspaceRoot ?? this.defaultCwd,
@@ -1189,8 +1212,8 @@ export async function fetchTckFromUri(
 // Install a local draft contract + companion TCK into ~/.config/harness-spi/local-contracts/<slug>/ (or workspace .harness-spi/contracts/<slug>/).
 export function installLocalContract(
   sourceDirOrFile: string,
-  { scope = 'user', workspaceRoot = process.cwd(), env = process.env }: { readonly scope?: 'user' | 'workspace'; readonly workspaceRoot?: string; readonly env?: NodeJS.ProcessEnv } = {},
-) {
+  { scope = 'user', workspaceRoot = process.cwd(), env = process.env }: InstallLocalContractOptions = {},
+): InstallLocalContractResult {
   const abs = path.resolve(sourceDirOrFile);
   const isDir = fs.existsSync(abs) && fs.statSync(abs).isDirectory();
   const contractFile = isDir ? path.join(abs, 'contract.json') : abs;

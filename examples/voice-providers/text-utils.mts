@@ -1,6 +1,6 @@
 // Shared deterministic NLP, readability, sentence-splitting, and audit utilities for voice-profile@0.1 providers.
 // Strictly zero external dependencies.
-import type { VoiceTextMetrics } from '../../lib/types.mts';
+import type { VoiceAuditMetrics, VoiceTextMetrics } from '../../lib/types.mts';
 
 export interface ReplacementRule {
   readonly id: string;
@@ -14,6 +14,11 @@ export interface ReplacementHit {
   readonly matched: string;
   readonly replacement: string;
   readonly reason: string;
+}
+
+export interface ApplyReplacementsResult {
+  readonly text: string;
+  readonly hits: ReplacementHit[];
 }
 
 export function normalizeWhitespace(text: string): string {
@@ -88,7 +93,7 @@ export function preserveCase(source: string, target: string): string {
 export function applyReplacements(
   input: string,
   rules: readonly ReplacementRule[],
-): { readonly text: string; readonly hits: ReplacementHit[] } {
+): ApplyReplacementsResult {
   let out = input;
   const hits: ReplacementHit[] = [];
   for (const rule of rules) {
@@ -236,13 +241,7 @@ export function computeTransformMetrics(beforeText: string, afterText: string): 
   };
 }
 
-export function computeAuditMetrics(text: string): {
-  readonly wordCount: number;
-  readonly sentenceCount: number;
-  readonly avgSentenceWords: number;
-  readonly maxSentenceWordsFound: number;
-  readonly estimatedGrade: number;
-} {
+export function computeAuditMetrics(text: string): VoiceAuditMetrics {
   const sentences = splitSentences(text);
   const wordCount = countWords(text);
   const sentenceCount = Math.max(1, sentences.length);

@@ -612,28 +612,54 @@ export class IpcTransport extends SpiTransport<IpcTransportConfig> {
   }
 }
 
-export class TransportRegistry {
-  private readonly transports = new Map<string, SpiTransport<any>>();
+export interface RegisteredSpiTransport {
+  readonly kind: string;
+  readonly requiresStrictPermissions: boolean;
+  extractConfig(descriptor: ProviderDescriptor): unknown;
+  checkHealth(config: unknown, env: NodeJS.ProcessEnv): HealthCheckResult;
+  invoke<TResult = unknown>(ctx: TransportInvokeContext<unknown>): Promise<TransportInvokeResult<TResult>>;
+}
 
-  constructor(initial: readonly SpiTransport<any>[] = []) {
+function adaptTransport<TConfig>(transport: SpiTransport<TConfig> | RegisteredSpiTransport): RegisteredSpiTransport {
+  if (!(transport instanceof SpiTransport)) {
+    return transport;
+  }
+  return {
+    kind: transport.kind,
+    requiresStrictPermissions: transport.requiresStrictPermissions,
+    extractConfig(descriptor: ProviderDescriptor): unknown {
+      return transport.extractConfig(descriptor);
+    },
+    checkHealth(config: unknown, env: NodeJS.ProcessEnv): HealthCheckResult {
+      return transport.checkHealth(config as TConfig, env);
+    },
+    invoke<TResult = unknown>(ctx: TransportInvokeContext<unknown>): Promise<TransportInvokeResult<TResult>> {
+      return transport.invoke<TResult>(ctx as TransportInvokeContext<TConfig>);
+    },
+  };
+}
+
+export class TransportRegistry {
+  private readonly transports = new Map<string, RegisteredSpiTransport>();
+
+  constructor(initial: readonly RegisteredSpiTransport[] = []) {
     for (const t of initial) this.register(t);
   }
 
   static createDefault(): TransportRegistry {
-    return new TransportRegistry([
-      new StaticTransport(),
-      new StateTransport(),
-      new ExecTransport(),
-      new IpcTransport(),
-    ]);
+    return new TransportRegistry()
+      .register(new StaticTransport())
+      .register(new StateTransport())
+      .register(new ExecTransport())
+      .register(new IpcTransport());
   }
 
-  register<TConfig>(transport: SpiTransport<TConfig>): this {
-    this.transports.set(transport.kind, transport);
+  register<TConfig>(transport: SpiTransport<TConfig> | RegisteredSpiTransport): this {
+    this.transports.set(transport.kind, adaptTransport(transport));
     return this;
   }
 
-  get(kind: string): SpiTransport<any> | undefined {
+  get(kind: string): RegisteredSpiTransport | undefined {
     return this.transports.get(kind);
   }
 

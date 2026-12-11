@@ -4,8 +4,8 @@ import type {
   PipelineInvocationResult,
   PipelineStageResult,
   PolicyDecision,
+  ProviderInvokeOutcome,
   ResolutionTier,
-  TransportInvokeResult,
 } from './types.mts';
 
 // --- Chain-of-Responsibility Invocation Middleware ---
@@ -22,8 +22,8 @@ export interface SpiInvocationMiddleware {
   readonly name: string;
   around<TResult>(
     ctx: InvocationMiddlewareContext,
-    next: () => Promise<TransportInvokeResult<TResult> & { provider: string }>,
-  ): Promise<TransportInvokeResult<TResult> & { provider: string }>;
+    next: () => Promise<ProviderInvokeOutcome<TResult>>,
+  ): Promise<ProviderInvokeOutcome<TResult>>;
 }
 
 export class CircuitBreakerMiddleware implements SpiInvocationMiddleware {
@@ -66,8 +66,8 @@ export class CircuitBreakerMiddleware implements SpiInvocationMiddleware {
 
   async around<TResult>(
     ctx: InvocationMiddlewareContext,
-    next: () => Promise<TransportInvokeResult<TResult> & { provider: string }>,
-  ): Promise<TransportInvokeResult<TResult> & { provider: string }> {
+    next: () => Promise<ProviderInvokeOutcome<TResult>>,
+  ): Promise<ProviderInvokeOutcome<TResult>> {
     const res = await next();
     if (res.ok) {
       this.recordSuccess(ctx.contract, ctx.providerId);
@@ -94,7 +94,7 @@ export interface PipelineExecutionContext<TResult = unknown> {
   readonly runStage: (
     candidate: PipelineStageCandidate,
     params: Record<string, unknown>,
-  ) => Promise<TransportInvokeResult<TResult> & { provider: string }>;
+  ) => Promise<ProviderInvokeOutcome<TResult>>;
 }
 
 export abstract class SpiPipelineStrategy<TResult = unknown> {
@@ -263,27 +263,47 @@ export class FirstMatchStrategy extends SpiPipelineStrategy<Record<string, unkno
   }
 }
 
-export class PipelineStrategyRegistry {
-  private readonly strategies = new Map<string, SpiPipelineStrategy<any>>();
+export interface RegisteredPipelineStrategy {
+  readonly policy: string;
+  execute<TResult = unknown>(ctx: PipelineExecutionContext<TResult>): Promise<PipelineInvocationResult<TResult>>;
+}
 
-  constructor(initial: readonly SpiPipelineStrategy<any>[] = []) {
+function adaptPipelineStrategy<TResult>(
+  strategy: SpiPipelineStrategy<TResult> | RegisteredPipelineStrategy,
+): RegisteredPipelineStrategy {
+  if (!(strategy instanceof SpiPipelineStrategy)) {
+    return strategy;
+  }
+  return {
+    policy: strategy.policy,
+    execute<TOut = unknown>(ctx: PipelineExecutionContext<TOut>): Promise<PipelineInvocationResult<TOut>> {
+      return strategy.execute(
+        ctx as unknown as PipelineExecutionContext<TResult>,
+      ) as unknown as Promise<PipelineInvocationResult<TOut>>;
+    },
+  };
+}
+
+export class PipelineStrategyRegistry {
+  private readonly strategies = new Map<string, RegisteredPipelineStrategy>();
+
+  constructor(initial: readonly RegisteredPipelineStrategy[] = []) {
     for (const s of initial) this.register(s);
   }
 
   static createDefault(): PipelineStrategyRegistry {
-    return new PipelineStrategyRegistry([
-      new FailFastDenyStrategy(),
-      new TransformChainStrategy(),
-      new FirstMatchStrategy(),
-    ]);
+    return new PipelineStrategyRegistry()
+      .register(new FailFastDenyStrategy())
+      .register(new TransformChainStrategy())
+      .register(new FirstMatchStrategy());
   }
 
-  register<TResult>(strategy: SpiPipelineStrategy<TResult>): this {
-    this.strategies.set(strategy.policy, strategy);
+  register<TResult>(strategy: SpiPipelineStrategy<TResult> | RegisteredPipelineStrategy): this {
+    this.strategies.set(strategy.policy, adaptPipelineStrategy(strategy));
     return this;
   }
 
-  get(policy: string): SpiPipelineStrategy<any> | undefined {
+  get(policy: string): RegisteredPipelineStrategy | undefined {
     return this.strategies.get(policy);
   }
 

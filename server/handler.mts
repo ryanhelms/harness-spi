@@ -15,7 +15,7 @@ import {
 
 export interface CatalogStore {
   readRaw(relPath: string): string | null;
-  readJson<T = any>(relPath: string): T | null;
+  readJson<T = unknown>(relPath: string): T | null;
 }
 
 const CORS_HEADERS: Record<string, string> = {
@@ -40,7 +40,7 @@ export function createFsCatalogStore(catalogDir: string): CatalogStore {
       if (!fs.existsSync(target) || !fs.statSync(target).isFile()) return null;
       return fs.readFileSync(target, 'utf8');
     },
-    readJson<T = any>(relPath: string): T | null {
+    readJson<T = unknown>(relPath: string): T | null {
       const raw = this.readRaw(relPath);
       if (raw === null) return null;
       try {

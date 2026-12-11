@@ -1,9 +1,9 @@
 // Contract-bound Plugin Construction Planner hydrated from HTTP /v0.1/bundle (or cached/local mirror).
 import { createCatalogClient } from './catalog-client.mts';
 import { SPI_VERSION, contractSlug } from './paths.mts';
-import type { BaseObjectArtifact } from './search-engine.mts';
+import type { BaseObjectImplementation, ConstructionBundleTckSummary } from './search-engine.mts';
 import { channelToDefaultVersion, parseContractRef } from './semver.mts';
-import type { ContractSpecification } from './types.mts';
+import type { CapabilitiesManifest, Cardinality, FailMode, ProviderDescriptor, SpiVersion } from './types.mts';
 
 const EXT_BY_LANG: Record<string, string> = {
   esm: 'mjs',
@@ -29,6 +29,54 @@ export interface PlanPluginConstructionOptions {
   readonly cwd?: string;
 }
 
+export interface PlannedPluginFile {
+  readonly path: string;
+  readonly purpose: string;
+}
+
+export interface PlannedBaseObject {
+  readonly id: string;
+  readonly name: string;
+  readonly summary?: string;
+  readonly implementations?: Record<string, BaseObjectImplementation>;
+}
+
+export interface PluginConstructionPlan {
+  readonly pluginName: string;
+  readonly providerId: string | null;
+  readonly contract: string;
+  readonly contractVersion: string | null;
+  readonly cardinality: Cardinality;
+  readonly failMode: FailMode;
+  readonly role: string;
+  readonly lang: string;
+  readonly transport: string;
+  readonly features: string[];
+  readonly files: PlannedPluginFile[];
+  readonly capabilities: CapabilitiesManifest;
+  readonly sampleDescriptor: ProviderDescriptor | null;
+  readonly baseObjects: PlannedBaseObject[];
+  readonly aiHints: Record<string, unknown>;
+  readonly verifyCommand: string;
+  readonly tckSummary: ConstructionBundleTckSummary | null;
+}
+
+export interface ConstructPlanSuccess {
+  readonly ok: true;
+  readonly spiVersion: SpiVersion;
+  readonly source: string;
+  readonly plan: PluginConstructionPlan;
+}
+
+export interface ConstructPlanFailure {
+  readonly ok: false;
+  readonly error?: string;
+  readonly code?: string;
+  readonly resolvedUri?: string | null;
+}
+
+export type ConstructPlanResult = ConstructPlanSuccess | ConstructPlanFailure;
+
 export async function planPluginConstruction({
   contractId,
   version = null,
@@ -40,7 +88,7 @@ export async function planPluginConstruction({
   features = null,
   env = process.env,
   cwd = process.cwd(),
-}: PlanPluginConstructionOptions): Promise<Record<string, unknown>> {
+}: PlanPluginConstructionOptions): Promise<ConstructPlanResult> {
   const ref = parseContractRef(contractId);
   const targetVersion = version || ref?.contractVersion || null;
 
@@ -48,7 +96,7 @@ export async function planPluginConstruction({
   const bundle = await client.getConstructionBundle({ contractId, version: targetVersion, role, lang, transport, cwd });
   if (!bundle.ok) return bundle;
 
-  const contract = bundle.contract as ContractSpecification;
+  const contract = bundle.contract;
   const channel = contract.id || ref?.contract || contractId;
   const resolvedContractVersion = contract.version || targetVersion || channelToDefaultVersion(channel);
   const slug = contractSlug(channel);
@@ -59,7 +107,7 @@ export async function planPluginConstruction({
   const selectedFeatures =
     Array.isArray(features) && features.length > 0 ? [...features] : [...(contract.features?.required || [])];
 
-  const capabilities = {
+  const capabilities: CapabilitiesManifest = {
     spiVersion: SPI_VERSION,
     plugin: cleanName,
     version: '0.1.0',
@@ -84,7 +132,7 @@ export async function planPluginConstruction({
           provides: [
             {
               contract: channel,
-              contractVersion: resolvedContractVersion,
+              ...(resolvedContractVersion ? { contractVersion: resolvedContractVersion } : {}),
               id: cleanProviderId,
               priority: 100,
               stage: role === 'pipeline-guard' ? 'policy' : 'default',
@@ -95,12 +143,12 @@ export async function planPluginConstruction({
         }),
   };
 
-  let sampleDescriptor: Record<string, unknown> | null = null;
+  let sampleDescriptor: ProviderDescriptor | null = null;
   if (role !== 'consumer') {
     sampleDescriptor = {
       spiVersion: SPI_VERSION,
       contract: channel,
-      contractVersion: resolvedContractVersion,
+      ...(resolvedContractVersion ? { contractVersion: resolvedContractVersion } : {}),
       id: cleanProviderId,
       name: cleanName,
       version: '0.1.0',
@@ -121,7 +169,7 @@ export async function planPluginConstruction({
           : transport === 'ipc'
             ? {
                 ipc: {
-                  protocol: 'unix',
+                  protocol: 'unix' as const,
                   socketPath: `~/.config/harness-spi/run/${cleanProviderId}.sock`,
                   timeoutMs: 1500,
                 },
@@ -132,19 +180,15 @@ export async function planPluginConstruction({
     };
   }
 
-  const template = bundle.template as { files?: Array<{ path: string; purpose: string }> } | undefined;
-  const files = (template?.files || []).map((f) => ({
+  const files: PlannedPluginFile[] = (bundle.template?.files || []).map((f) => ({
     path: f.path.replace('<ext>', ext).replace('<contract-slug>', slug).replace('<id>', cleanProviderId),
     purpose: f.purpose,
   }));
 
-  const baseObjectsMap = (bundle.baseObjects || {}) as Record<string, BaseObjectArtifact>;
-  const meta = bundle.meta as { source?: string } | undefined;
-
   return {
     ok: true,
     spiVersion: SPI_VERSION,
-    source: meta?.source || 'catalog',
+    source: bundle.meta?.source || 'catalog',
     plan: {
       pluginName: cleanName,
       providerId: role === 'consumer' ? null : cleanProviderId,
@@ -159,7 +203,7 @@ export async function planPluginConstruction({
       files,
       capabilities,
       sampleDescriptor,
-      baseObjects: Object.entries(baseObjectsMap).map(([id, obj]) => ({
+      baseObjects: Object.entries(bundle.baseObjects || {}).map(([id, obj]) => ({
         id,
         name: obj.name,
         summary: obj.summary,

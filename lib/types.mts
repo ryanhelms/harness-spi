@@ -27,7 +27,12 @@ export interface SpiError {
   readonly detail?: unknown;
 }
 
-export interface SpiOperationDef<TParams = Record<string, unknown>, TResult = unknown> {
+export interface SpiAnyOperationDef {
+  readonly params: unknown;
+  readonly result: unknown;
+}
+
+export interface SpiOperationDef<TParams = Record<string, unknown>, TResult = unknown> extends SpiAnyOperationDef {
   readonly params: TParams;
   readonly result: TResult;
 }
@@ -35,8 +40,8 @@ export interface SpiOperationDef<TParams = Record<string, unknown>, TResult = un
 export interface SpiContractDef<
   TId extends string = string,
   TCardinality extends Cardinality = Cardinality,
-  TOps extends Record<string, SpiOperationDef<any, any>> = Record<string, SpiOperationDef<any, any>>,
-  TEvents extends Record<string, Record<string, unknown>> = Record<string, Record<string, unknown>>,
+  TOps extends Record<string, SpiAnyOperationDef> = Record<string, SpiAnyOperationDef>,
+  TEvents extends Record<string, unknown> = Record<string, unknown>,
 > {
   readonly id: TId;
   readonly cardinality: TCardinality;
@@ -204,19 +209,21 @@ export interface VoiceAuditViolation {
   readonly suggestion?: string;
 }
 
+export interface VoiceAuditMetrics {
+  readonly wordCount: number;
+  readonly sentenceCount: number;
+  readonly avgSentenceWords: number;
+  readonly maxSentenceWordsFound: number;
+  readonly estimatedGrade: number;
+}
+
 export interface VoiceAuditResult {
   readonly profileId: string;
   readonly standard: string;
   readonly score: number;
   readonly passed: boolean;
   readonly violations: VoiceAuditViolation[];
-  readonly metrics: {
-    readonly wordCount: number;
-    readonly sentenceCount: number;
-    readonly avgSentenceWords: number;
-    readonly maxSentenceWordsFound: number;
-    readonly estimatedGrade: number;
-  };
+  readonly metrics: VoiceAuditMetrics;
 }
 
 export interface VoiceProfileV01
@@ -255,7 +262,9 @@ export interface SpiContractRegistry {
   'voice-profile@0.1': VoiceProfileV01;
 }
 
-export type ContractRegistryMap<T = any> = { [K in keyof T]: SpiContractDef<any, any, any, any> };
+export type ContractRegistryMap<T = SpiContractRegistry> = {
+  [K in keyof T]: SpiContractDef;
+};
 
 export type ContractIdOf<TRegistry extends ContractRegistryMap<TRegistry>> = Extract<keyof TRegistry, string>;
 
@@ -387,6 +396,37 @@ export interface InjectedProvider<TContract extends SpiContractDef = SpiContract
     params: TContract['operations'][TOp]['params'],
   ): Promise<TContract['operations'][TOp]['result']> | TContract['operations'][TOp]['result'];
 }
+
+export interface DynamicInjectedProvider {
+  readonly id?: string;
+  readonly contractVersion?: string;
+  readonly features?: readonly string[];
+  readonly priority?: number;
+  readonly stage?: string;
+  invoke(op: string, params: Record<string, unknown>): Promise<unknown> | unknown;
+}
+
+export type InjectedProviderEntry<TContract extends SpiContractDef = SpiContractDef> =
+  | InjectedProvider<TContract>
+  | readonly InjectedProvider<TContract>[];
+
+export type DynamicInjectedProviderEntry =
+  | DynamicInjectedProvider
+  | readonly DynamicInjectedProvider[];
+
+export type AnyInjectedProviderValue =
+  | DynamicInjectedProvider
+  | InjectedProvider<SpiContractDef>;
+
+export type AnyInjectedProviderEntry =
+  | DynamicInjectedProviderEntry
+  | InjectedProviderEntry<SpiContractDef>;
+
+export type InjectedProvidersMap<TRegistry extends ContractRegistryMap<TRegistry> = SpiContractRegistry> = {
+  [K in keyof TRegistry]?: InjectedProviderEntry<TRegistry[K]>;
+} & {
+  [customContract: string]: DynamicInjectedProviderEntry | InjectedProviderEntry<TRegistry[keyof TRegistry]> | undefined;
+};
 
 export interface WireRequestContext {
   readonly caller?: string;
@@ -559,6 +599,10 @@ export interface TransportInvokeResult<TResult = unknown> {
   readonly result?: TResult;
   readonly error?: SpiError;
   readonly meta?: Record<string, unknown>;
+}
+
+export interface ProviderInvokeOutcome<TResult = unknown> extends TransportInvokeResult<TResult> {
+  readonly provider: string;
 }
 
 export interface SingletonInvocationResult<TResult = unknown> {

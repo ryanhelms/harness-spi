@@ -35,22 +35,29 @@ import {
 } from './strategies.mts';
 import { TransportRegistry, type SpiTransport } from './transports.mts';
 import type {
+  AnyInjectedProviderEntry,
+  AnyInjectedProviderValue,
   Cardinality,
   CollectionInvocationItem,
   CollectionInvocationResult,
   ContractRegistryMap,
+  DynamicInjectedProvider,
+  DynamicInjectedProviderEntry,
   ExplainReport,
   FailMode,
   HealthCheckResult,
-  InjectedProvider,
+  InjectedProviderEntry,
+  InjectedProvidersMap,
   PipelineInvocationResult,
   PipelinePolicy,
   ProviderDescriptor,
   ProviderEntry,
+  ProviderInvokeOutcome,
   ResolutionCandidateTrace,
   ResolutionTier,
   SingletonInvocationResult,
   SpiConfig,
+  SpiContractDef,
   SpiContractRegistry,
   SpiError,
   TransportInvokeResult,
@@ -60,6 +67,64 @@ import type {
   WorkspaceBindingsFile,
   WorkspaceContractBinding,
 } from './types.mts';
+
+export interface WriteUserBindingsResult {
+  readonly ok: true;
+  readonly file: string;
+  readonly bindings: UserBindingsFile;
+}
+
+export interface WorkspaceBindingsRecord {
+  readonly file: string;
+  readonly bindings: Record<string, WorkspaceContractBinding>;
+  readonly recommendedProviders: NonNullable<WorkspaceBindingsFile['recommendedProviders']>;
+}
+
+export interface BindContractResult {
+  readonly ok: true;
+  readonly scope: 'user' | 'workspace';
+  readonly file: string;
+  readonly contract: string;
+  readonly binding: UserContractBinding | WorkspaceContractBinding;
+}
+
+export interface RegisterProviderResult {
+  readonly ok: true;
+  readonly file: string;
+  readonly descriptor: ProviderDescriptor;
+}
+
+export interface UnregisterProviderSuccess {
+  readonly ok: true;
+  readonly contract: string;
+  readonly id: string;
+  readonly removed: string;
+}
+
+export interface UnregisterProviderFailure {
+  readonly ok: false;
+  readonly error: string;
+}
+
+export type UnregisterProviderResult = UnregisterProviderSuccess | UnregisterProviderFailure;
+
+function normalizeInjectedEntry<TContract extends SpiContractDef>(
+  entry: InjectedProviderEntry<TContract> | DynamicInjectedProviderEntry | AnyInjectedProviderEntry,
+): readonly DynamicInjectedProvider[] {
+  const rawList: readonly unknown[] = Array.isArray(entry) ? entry : [entry];
+  return rawList.map((raw) => {
+    const item = raw as AnyInjectedProviderValue;
+    return {
+      id: item.id,
+      contractVersion: item.contractVersion,
+      features: item.features,
+      priority: item.priority,
+      stage: item.stage,
+      invoke: (op: string, params: Record<string, unknown>) =>
+        (item.invoke as (opName: string, opParams: Record<string, unknown>) => Promise<unknown> | unknown)(op, params),
+    };
+  });
+}
 
 export function readSpiConfig({ env = process.env }: { env?: NodeJS.ProcessEnv } = {}): SpiConfig {
   const data = readJsonSafe<Partial<SpiConfig> | null>(spiConfigPath(env), null);
@@ -86,8 +151,8 @@ export function readUserBindings({ env = process.env }: { env?: NodeJS.ProcessEn
 
 export function writeUserBindings(
   bindings: Partial<UserBindingsFile>,
-  { env = process.env }: { env?: NodeJS.ProcessEnv } = {},
-): { ok: true; file: string; bindings: UserBindingsFile } {
+  { env = process.env }: { readonly env?: NodeJS.ProcessEnv } = {},
+): WriteUserBindingsResult {
   const payload: UserBindingsFile = {
     spiVersion: SPI_VERSION,
     contracts: bindings?.contracts && typeof bindings.contracts === 'object' ? bindings.contracts : {},
@@ -99,7 +164,7 @@ export function writeUserBindings(
 
 export function readWorkspaceBindings(
   workspaceRoot: string | null | undefined,
-): { file: string; bindings: Record<string, WorkspaceContractBinding>; recommendedProviders: WorkspaceBindingsFile['recommendedProviders'] } | null {
+): WorkspaceBindingsRecord | null {
   if (!workspaceRoot) return null;
   const file = path.join(path.resolve(workspaceRoot), '.harness-spi.json');
   const data = readJsonSafe<Partial<WorkspaceBindingsFile> | null>(file, null);
@@ -132,7 +197,7 @@ export function bindContract(
     workspaceRoot = null,
     env = process.env,
   }: BindContractOptions = {},
-): { ok: true; scope: 'user' | 'workspace'; file: string; contract: string; binding: UserContractBinding | WorkspaceContractBinding } {
+): BindContractResult {
   assertValidContractId(contractId);
   if (provider !== null && provider !== 'builtin' && provider !== 'disabled' && provider !== 'auto') {
     assertValidProviderId(provider);
@@ -249,8 +314,8 @@ export function listProviders(
 
 export function registerProvider(
   descriptor: ProviderDescriptor,
-  { env = process.env, allowedTransports }: { env?: NodeJS.ProcessEnv; allowedTransports?: readonly string[] } = {},
-): { ok: true; file: string; descriptor: ProviderDescriptor } {
+  { env = process.env, allowedTransports }: { readonly env?: NodeJS.ProcessEnv; readonly allowedTransports?: readonly string[] } = {},
+): RegisterProviderResult {
   if (!descriptor || typeof descriptor !== 'object') {
     throw new Error('Provider descriptor must be an object');
   }
@@ -313,8 +378,8 @@ export function registerProvider(
 export function unregisterProvider(
   contractId: string,
   providerId: string,
-  { env = process.env }: { env?: NodeJS.ProcessEnv } = {},
-): { ok: true; contract: string; id: string; removed: string } | { ok: false; error: string } {
+  { env = process.env }: { readonly env?: NodeJS.ProcessEnv } = {},
+): UnregisterProviderResult {
   assertValidContractId(contractId);
   assertValidProviderId(providerId);
   const file = path.join(contractProvidersDir(contractId, env), `${providerId}.json`);
@@ -332,7 +397,7 @@ export interface SelectedInjectedCandidate {
   readonly features: readonly string[];
   readonly priority: number;
   readonly stage: string;
-  readonly invoke: InjectedProvider['invoke'];
+  readonly invoke: DynamicInjectedProvider['invoke'];
 }
 
 export interface SelectedRegistryCandidate extends ProviderEntry {
@@ -386,18 +451,46 @@ export interface PipelineInvokeOptions<TResult = unknown> {
   fallback?: (op: string, params: Record<string, unknown>, info: { reason: string }) => Promise<TResult> | TResult;
 }
 
+export interface SpiContractInvoker {
+  explain(contractId: string, opts?: ResolveOptions): ExplainReport;
+  invokeDescriptor<TResult = unknown>(
+    entry: ProviderEntry,
+    op: string,
+    params: Record<string, unknown>,
+  ): Promise<TransportInvokeResult<TResult>>;
+  invokeSingleton<TResult = unknown>(
+    contractId: string,
+    op: string,
+    params?: Record<string, unknown>,
+    opts?: SingletonInvokeOptions<TResult>,
+  ): Promise<SingletonInvocationResult<TResult>>;
+  invokeCollection<TResult = unknown>(
+    contractId: string,
+    op: string,
+    params?: Record<string, unknown>,
+    opts?: CollectionInvokeOptions,
+  ): Promise<CollectionInvocationResult<TResult>>;
+  invokePipeline<TResult = unknown>(
+    contractId: string,
+    op: string,
+    params?: Record<string, unknown>,
+    opts?: PipelineInvokeOptions<TResult>,
+  ): Promise<PipelineInvocationResult<TResult>>;
+}
+
 export interface SpiContainerOptions<TRegistry extends ContractRegistryMap<TRegistry> = SpiContractRegistry> {
   env?: NodeJS.ProcessEnv;
   workspaceRoot?: string | null;
   caller?: string;
-  injected?: { [K in keyof TRegistry]?: InjectedProvider<TRegistry[K]> | readonly InjectedProvider<TRegistry[K]>[] } &
-    Record<string, InjectedProvider<any> | readonly InjectedProvider<any>[] | undefined>;
+  injected?: InjectedProvidersMap<NoInfer<TRegistry>>;
   transports?: TransportRegistry;
   strategies?: PipelineStrategyRegistry;
   middlewares?: readonly SpiInvocationMiddleware[];
 }
 
-export class SpiContainer<TRegistry extends ContractRegistryMap<TRegistry> = SpiContractRegistry> {
+export class SpiContainer<TRegistry extends ContractRegistryMap<TRegistry> = SpiContractRegistry>
+  implements SpiContractInvoker
+{
   readonly env: NodeJS.ProcessEnv;
   readonly workspaceRoot: string | null;
   readonly caller: string;
@@ -406,7 +499,7 @@ export class SpiContainer<TRegistry extends ContractRegistryMap<TRegistry> = Spi
   readonly strategies: PipelineStrategyRegistry;
   private readonly circuitBreaker: CircuitBreakerMiddleware;
   private readonly middlewares: SpiInvocationMiddleware[];
-  private readonly injected: Record<string, InjectedProvider<any> | readonly InjectedProvider<any>[] | undefined>;
+  private readonly injected = new Map<string, readonly DynamicInjectedProvider[]>();
 
   constructor(options: SpiContainerOptions<TRegistry> = {}) {
     this.env = options.env ?? process.env;
@@ -417,7 +510,13 @@ export class SpiContainer<TRegistry extends ContractRegistryMap<TRegistry> = Spi
     this.strategies = options.strategies ? options.strategies.clone() : PipelineStrategyRegistry.createDefault();
     this.circuitBreaker = new CircuitBreakerMiddleware();
     this.middlewares = [...(options.middlewares ?? [])];
-    this.injected = { ...(options.injected ?? {}) };
+    if (options.injected) {
+      for (const [contractId, entry] of Object.entries(options.injected)) {
+        if (entry !== undefined) {
+          this.injected.set(contractId, normalizeInjectedEntry(entry as AnyInjectedProviderEntry));
+        }
+      }
+    }
   }
 
   static builder<TReg extends ContractRegistryMap<TReg> = SpiContractRegistry>(): SpiContainerBuilder<TReg> {
@@ -441,11 +540,14 @@ export class SpiContainer<TRegistry extends ContractRegistryMap<TRegistry> = Spi
 
   inject<K extends keyof TRegistry & string>(
     contractId: K,
-    provider: InjectedProvider<TRegistry[K]> | readonly InjectedProvider<TRegistry[K]>[],
+    provider: InjectedProviderEntry<TRegistry[K]>,
   ): this;
-  inject(contractId: string, provider: InjectedProvider<any> | readonly InjectedProvider<any>[]): this;
-  inject(contractId: string, provider: InjectedProvider<any> | readonly InjectedProvider<any>[]): this {
-    this.injected[contractId] = provider;
+  inject<TContract extends SpiContractDef = SpiContractDef>(
+    contractId: string,
+    provider: InjectedProviderEntry<TContract> | DynamicInjectedProviderEntry,
+  ): this;
+  inject(contractId: string, provider: DynamicInjectedProviderEntry | AnyInjectedProviderEntry): this {
+    this.injected.set(contractId, normalizeInjectedEntry(provider));
     return this;
   }
 
@@ -547,9 +649,9 @@ export class SpiContainer<TRegistry extends ContractRegistryMap<TRegistry> = Spi
     };
 
     // Tier 1: Programmatic injected DI
-    const inj = this.injected[contractId];
+    const inj = this.injected.get(contractId);
     if (inj) {
-      const list = Array.isArray(inj) ? inj : [inj];
+      const list = inj;
       const normalized: SelectedInjectedCandidate[] = [];
       for (let idx = 0; idx < list.length; idx += 1) {
         const p = list[idx];
@@ -754,7 +856,7 @@ export class SpiContainer<TRegistry extends ContractRegistryMap<TRegistry> = Spi
     candidate: SelectedCandidate,
     op: string,
     params: Record<string, unknown>,
-  ): Promise<TransportInvokeResult<TResult> & { provider: string }> {
+  ): Promise<ProviderInvokeOutcome<TResult>> {
     const mwCtx: InvocationMiddlewareContext = {
       contract: contractId,
       providerId: candidate.id,
@@ -763,7 +865,7 @@ export class SpiContainer<TRegistry extends ContractRegistryMap<TRegistry> = Spi
       params,
     };
 
-    const coreExec = async (): Promise<TransportInvokeResult<TResult> & { provider: string }> => {
+    const coreExec = async (): Promise<ProviderInvokeOutcome<TResult>> => {
       if (candidate.kind === 'injected') {
         const started = Date.now();
         try {
@@ -971,7 +1073,7 @@ export class SpiContainer<TRegistry extends ContractRegistryMap<TRegistry> = Spi
     }
 
     const byId = new Map(plan.selected.map((c) => [c.id, c]));
-    return strategy.execute({
+    return strategy.execute<TResult>({
       contract: contractId,
       tier: plan.tier,
       op,
@@ -1019,7 +1121,7 @@ export class SpiContainerBuilder<TRegistry extends ContractRegistryMap<TRegistry
   private readonly transports = TransportRegistry.createDefault();
   private readonly strategies = PipelineStrategyRegistry.createDefault();
   private readonly middlewares: SpiInvocationMiddleware[] = [];
-  private readonly injected: Record<string, InjectedProvider<any> | readonly InjectedProvider<any>[]> = {};
+  private readonly injected = new Map<string, readonly DynamicInjectedProvider[]>();
 
   withEnv(env: NodeJS.ProcessEnv): this {
     this.env = env;
@@ -1053,24 +1155,30 @@ export class SpiContainerBuilder<TRegistry extends ContractRegistryMap<TRegistry
 
   inject<K extends keyof TRegistry & string>(
     contractId: K,
-    provider: InjectedProvider<TRegistry[K]> | readonly InjectedProvider<TRegistry[K]>[],
+    provider: InjectedProviderEntry<TRegistry[K]>,
   ): this;
-  inject(contractId: string, provider: InjectedProvider<any> | readonly InjectedProvider<any>[]): this;
-  inject(contractId: string, provider: InjectedProvider<any> | readonly InjectedProvider<any>[]): this {
-    this.injected[contractId] = provider;
+  inject<TContract extends SpiContractDef = SpiContractDef>(
+    contractId: string,
+    provider: InjectedProviderEntry<TContract> | DynamicInjectedProviderEntry,
+  ): this;
+  inject(contractId: string, provider: DynamicInjectedProviderEntry | AnyInjectedProviderEntry): this {
+    this.injected.set(contractId, normalizeInjectedEntry(provider));
     return this;
   }
 
   build(): SpiContainer<TRegistry> {
-    return new SpiContainer<TRegistry>({
+    const container = new SpiContainer<TRegistry>({
       env: this.env,
       workspaceRoot: this.workspaceRoot,
       caller: this.caller,
       transports: this.transports,
       strategies: this.strategies,
       middlewares: this.middlewares,
-      injected: this.injected,
     });
+    for (const [contractId, providers] of this.injected.entries()) {
+      container.inject(contractId, providers);
+    }
+    return container;
   }
 }
 

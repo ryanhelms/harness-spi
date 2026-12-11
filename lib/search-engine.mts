@@ -1,5 +1,6 @@
 // Shared zero-dep BM25 + Faceted Search, Selective Field/Lang Hydration, and Markdown Renderer.
 // Used identically by the Web-Standard HTTP server AND the thin client's offline search fallback.
+import type { ContractSpecification, TckSuite } from './types.mts';
 
 export interface SearchDocumentFacets {
   readonly cardinality?: string;
@@ -282,19 +283,82 @@ export function renderArtifactAsMarkdown(urlPath: string, data: unknown): string
   return `# ${String(rec.title || rec.name || rec.id || urlPath)}\n\n\`\`\`json\n${JSON.stringify(data, null, 2)}\n\`\`\`\n`;
 }
 
+export interface ConstructionBundleTemplateFile {
+  readonly path: string;
+  readonly purpose: string;
+}
+
+export interface ConstructionBundleTemplate {
+  readonly id?: string;
+  readonly name?: string;
+  readonly summary?: string;
+  readonly files?: readonly ConstructionBundleTemplateFile[];
+  readonly [key: string]: unknown;
+}
+
+export interface ConstructionBundleRequest {
+  readonly contract: string;
+  readonly role: string;
+  readonly lang: string;
+  readonly transport: string;
+}
+
+export interface ConstructionBundleSchemas {
+  readonly capabilities: Record<string, unknown> | null;
+  readonly providerDescriptor: Record<string, unknown> | null;
+  readonly wireEnvelope: Record<string, unknown> | null;
+}
+
+export interface ConstructionBundleTckSummary {
+  readonly contract: string;
+  readonly checks: number;
+  readonly requiredFeatures?: readonly string[];
+  readonly tckUrl: string;
+}
+
+export interface ConstructionBundleSuccess {
+  readonly ok: true;
+  readonly spiVersion: string;
+  readonly bundleType: 'plugin-construction-bundle';
+  readonly request: ConstructionBundleRequest;
+  readonly contract: ContractSpecification;
+  readonly template: ConstructionBundleTemplate | null;
+  readonly baseObjects: Record<string, BaseObjectArtifact>;
+  readonly schemas: ConstructionBundleSchemas;
+  readonly tckSummary: ConstructionBundleTckSummary | null;
+}
+
+export interface ConstructionBundleFailure {
+  readonly ok: false;
+  readonly error: string;
+  readonly code?: string;
+  readonly resolvedUri?: string | null;
+}
+
+export type ConstructionBundleResult = ConstructionBundleSuccess | ConstructionBundleFailure;
+
+export interface BuildConstructionBundleOptions {
+  readonly contractId: string;
+  readonly role?: string;
+  readonly lang?: string;
+  readonly transport?: string;
+}
+
 export function buildConstructionBundle(
-  loadJson: (urlPath: string) => any,
+  loadJson: (urlPath: string) => unknown,
   {
     contractId,
     role = 'provider',
     lang = 'esm',
     transport = 'exec',
-  }: { readonly contractId: string; readonly role?: string; readonly lang?: string; readonly transport?: string },
-): Record<string, unknown> {
-  const contract = loadJson(`/v0.1/contracts/${contractId}.json`);
+  }: BuildConstructionBundleOptions,
+): ConstructionBundleResult {
+  const contract = loadJson(`/v0.1/contracts/${contractId}.json`) as ContractSpecification | null | undefined;
   if (!contract) return { ok: false, error: `Unknown contract "${contractId}"` };
-  const tck = loadJson(`/v0.1/tck/${contractId}.tck.json`);
-  const template = loadJson(`/v0.1/templates/${role}.json`) || loadJson('/v0.1/templates/provider.json');
+  const tck = loadJson(`/v0.1/tck/${contractId}.tck.json`) as TckSuite | null | undefined;
+  const template = (loadJson(`/v0.1/templates/${role}.json`) || loadJson('/v0.1/templates/provider.json') || null) as
+    | ConstructionBundleTemplate
+    | null;
 
   const baseObjectIds = new Set<string>();
   if (role === 'consumer') {
@@ -324,10 +388,10 @@ export function buildConstructionBundle(
     baseObjects[id] = Object.keys(filtered.implementations || {}).length > 0 ? filtered : raw;
   }
 
-  const schemas = {
-    capabilities: loadJson('/v0.1/schemas/capabilities.schema.json'),
-    providerDescriptor: loadJson('/v0.1/schemas/provider-descriptor.schema.json'),
-    wireEnvelope: loadJson('/v0.1/schemas/wire-envelope.schema.json'),
+  const schemas: ConstructionBundleSchemas = {
+    capabilities: (loadJson('/v0.1/schemas/capabilities.schema.json') as Record<string, unknown> | null) ?? null,
+    providerDescriptor: (loadJson('/v0.1/schemas/provider-descriptor.schema.json') as Record<string, unknown> | null) ?? null,
+    wireEnvelope: (loadJson('/v0.1/schemas/wire-envelope.schema.json') as Record<string, unknown> | null) ?? null,
   };
 
   return {

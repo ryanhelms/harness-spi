@@ -213,13 +213,13 @@ test('pipeline middleware supports fail-fast-deny, fail-closed, transform-chain,
       env,
       injected: {
         'policy-guard@1': [
-          { id: 'stage-allow', invoke: () => ({ decision: 'allow' }) },
-          { id: 'stage-deny', invoke: () => ({ decision: 'deny', reason: 'blocked rm -rf' }) },
+          { id: 'stage-allow', invoke: () => ({ decision: 'allow' as const }) },
+          { id: 'stage-deny', invoke: () => ({ decision: 'deny' as const, reason: 'blocked rm -rf' }) },
           {
             id: 'stage-never',
             invoke: () => {
               stage3Called = true;
-              return { decision: 'allow' };
+              return { decision: 'allow' as const };
             },
           },
         ],

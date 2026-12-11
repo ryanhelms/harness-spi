@@ -76,6 +76,54 @@ export interface EventDispatchResult {
   readonly dispatched: DispatchedDelivery[];
 }
 
+export interface RegisterSubscriptionResult {
+  readonly ok: true;
+  readonly file: string;
+  readonly subscription: EventSubscription;
+}
+
+export interface UnregisterSubscriptionSuccess {
+  readonly ok: true;
+  readonly id: string;
+  readonly contract: string;
+  readonly removed: string;
+}
+
+export interface UnregisterSubscriptionFailure {
+  readonly ok: false;
+  readonly error: string;
+}
+
+export type UnregisterSubscriptionResult = UnregisterSubscriptionSuccess | UnregisterSubscriptionFailure;
+
+export interface WriteSuppressionInput {
+  readonly owner: string;
+  readonly subjects?: readonly string[];
+  readonly eventTypes?: readonly string[];
+  readonly ttlMs?: number;
+}
+
+export interface WriteSuppressionResult {
+  readonly ok: true;
+  readonly file: string;
+  readonly suppression: EchoSuppression;
+}
+
+export interface PublishedEventResult<TData = Record<string, unknown>> extends EventDispatchResult {
+  readonly event: SpiEventEnvelope<TData>;
+}
+
+export interface CreateEventOptions {
+  readonly source?: string;
+  readonly subject?: string | null;
+  readonly correlationId?: string | null;
+}
+
+export interface PublishEventOptions extends CreateEventOptions {
+  readonly sync?: boolean;
+  readonly ignoreCooldown?: boolean;
+}
+
 export function createSpiEvent<TData = Record<string, unknown>>({
   contract,
   type,
@@ -134,7 +182,7 @@ export function registerSubscription(
     enabled = true,
   }: RegisterSubscriptionInput,
   { env = process.env }: { readonly env?: NodeJS.ProcessEnv } = {},
-): { readonly ok: true; readonly file: string; readonly subscription: EventSubscription } {
+): RegisterSubscriptionResult {
   assertValidContractId(contractId);
   assertValidProviderId(id);
   if (!delivery || delivery.transport !== 'exec' || typeof delivery.command !== 'string' || !delivery.command.trim()) {
@@ -167,7 +215,7 @@ export function unregisterSubscription(
   contractId: string,
   id: string,
   { env = process.env }: { readonly env?: NodeJS.ProcessEnv } = {},
-): { readonly ok: true; readonly id: string; readonly contract: string; readonly removed: string } | { readonly ok: false; readonly error: string } {
+): UnregisterSubscriptionResult {
   assertValidContractId(contractId);
   assertValidProviderId(id);
   const file = path.join(contractSubscriptionsDir(contractId, env), `${id}.json`);
@@ -183,14 +231,9 @@ export function writeSuppression(
     subjects = [],
     eventTypes = ['*'],
     ttlMs = 3500,
-  }: {
-    readonly owner: string;
-    readonly subjects?: readonly string[];
-    readonly eventTypes?: readonly string[];
-    readonly ttlMs?: number;
-  },
+  }: WriteSuppressionInput,
   { env = process.env }: { readonly env?: NodeJS.ProcessEnv } = {},
-): { readonly ok: true; readonly file: string; readonly suppression: EchoSuppression } {
+): WriteSuppressionResult {
   assertValidContractId(contractId);
   assertValidProviderId(owner);
   const now = Date.now();
@@ -208,8 +251,8 @@ export function writeSuppression(
   return { ok: true, file, suppression: payload };
 }
 
-export function isEventSuppressed(
-  event: SpiEventEnvelope<any>,
+export function isEventSuppressed<TData = Record<string, unknown>>(
+  event: SpiEventEnvelope<TData>,
   { env = process.env, now = Date.now() }: { readonly env?: NodeJS.ProcessEnv; readonly now?: number } = {},
 ): boolean {
   if (!event || !event.contract) return false;
@@ -240,7 +283,10 @@ export function isEventSuppressed(
   return false;
 }
 
-export function subscriptionMatchesEvent(sub: EventSubscription, event: SpiEventEnvelope<any>): boolean {
+export function subscriptionMatchesEvent<TData = Record<string, unknown>>(
+  sub: EventSubscription,
+  event: SpiEventEnvelope<TData>,
+): boolean {
   if (!sub || sub.enabled === false) return false;
   const evList = Array.isArray(sub.events) ? sub.events : ['*'];
   if (!evList.includes('*') && !evList.includes(event.type)) return false;
@@ -266,8 +312,8 @@ function appendEventLog(entry: Record<string, unknown>, env: NodeJS.ProcessEnv):
   }
 }
 
-export function dispatchContractEvent(
-  event: SpiEventEnvelope<any>,
+export function dispatchContractEvent<TData = Record<string, unknown>>(
+  event: SpiEventEnvelope<TData>,
   {
     env = process.env,
     sync = false,
@@ -391,7 +437,7 @@ export class SpiEventBus<TRegistry extends ContractRegistryMap<TRegistry> = SpiC
     contract: TContract,
     type: TType,
     data: EventDataOf<TRegistry, TContract, TType>,
-    opts: { readonly source?: string; readonly subject?: string | null; readonly correlationId?: string | null } = {},
+    opts: CreateEventOptions = {},
   ): SpiEventEnvelope<EventDataOf<TRegistry, TContract, TType>> {
     return createSpiEvent({
       contract,
@@ -407,14 +453,8 @@ export class SpiEventBus<TRegistry extends ContractRegistryMap<TRegistry> = SpiC
     contract: TContract,
     type: TType,
     data: EventDataOf<TRegistry, TContract, TType>,
-    opts: {
-      readonly source?: string;
-      readonly subject?: string | null;
-      readonly correlationId?: string | null;
-      readonly sync?: boolean;
-      readonly ignoreCooldown?: boolean;
-    } = {},
-  ): EventDispatchResult & { readonly event: SpiEventEnvelope<EventDataOf<TRegistry, TContract, TType>> } {
+    opts: PublishEventOptions = {},
+  ): PublishedEventResult<EventDataOf<TRegistry, TContract, TType>> {
     const event = this.create(contract, type, data, opts);
     const dispatched = dispatchContractEvent(event, {
       env: this.env,
@@ -424,11 +464,11 @@ export class SpiEventBus<TRegistry extends ContractRegistryMap<TRegistry> = SpiC
     return { ...dispatched, event };
   }
 
-  subscribe(contractId: string, input: RegisterSubscriptionInput): { readonly ok: true; readonly file: string; readonly subscription: EventSubscription } {
+  subscribe(contractId: string, input: RegisterSubscriptionInput): RegisterSubscriptionResult {
     return registerSubscription(contractId, input, { env: this.env });
   }
 
-  unsubscribe(contractId: string, id: string): ReturnType<typeof unregisterSubscription> {
+  unsubscribe(contractId: string, id: string): UnregisterSubscriptionResult {
     return unregisterSubscription(contractId, id, { env: this.env });
   }
 
@@ -436,10 +476,7 @@ export class SpiEventBus<TRegistry extends ContractRegistryMap<TRegistry> = SpiC
     return listSubscriptions(contractId, { env: this.env });
   }
 
-  suppress(
-    contractId: string,
-    opts: { readonly owner: string; readonly subjects?: readonly string[]; readonly eventTypes?: readonly string[]; readonly ttlMs?: number },
-  ): { readonly ok: true; readonly file: string; readonly suppression: EchoSuppression } {
+  suppress(contractId: string, opts: WriteSuppressionInput): WriteSuppressionResult {
     return writeSuppression(contractId, opts, { env: this.env });
   }
 }

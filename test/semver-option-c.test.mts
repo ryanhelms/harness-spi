@@ -212,7 +212,7 @@ test('Exact-version TCK pinning, versions.json endpoint, and 0.x lifecycle lint/
     const versRes = await runCliAction('contract.versions', { contract: 'harness-discovery@1' }, { env: httpEnv });
     assert.equal(versRes.ok, true);
     assert.equal(versRes.latest, '1.0.0');
-    assert.equal(versRes.versions[0].tckUrl, '/v0.1/contracts/harness-discovery@1/1.0.0/tck.json');
+    assert.equal(versRes.versions?.[0]?.tckUrl, '/v0.1/contracts/harness-discovery@1/1.0.0/tck.json');
 
     const immRes = await fetch(`${srv.baseUrl}/v0.1/contracts/harness-discovery@1/1.0.0/tck.json`);
     assert.equal(immRes.status, 200);
@@ -220,7 +220,7 @@ test('Exact-version TCK pinning, versions.json endpoint, and 0.x lifecycle lint/
 
     const got = await runCliAction('contract.get', { contract: 'harness-discovery@^1.0.0' }, { env: httpEnv });
     assert.equal(got.ok, true);
-    assert.equal(got.contract.version, '1.0.0');
+    assert.equal(got.contract?.version, '1.0.0');
 
     registerProvider(
       {

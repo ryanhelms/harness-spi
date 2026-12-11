@@ -2,7 +2,12 @@
 // Subclass ExecProviderBase<T>, StaticProviderBase<T>, or HybridProviderBase<T> to author
 // compile-time type-checked, TCK-compliant Harness SPI providers with zero boilerplate.
 import readline from 'node:readline';
-import { registerProvider, unregisterProvider } from './container.mts';
+import {
+  registerProvider,
+  unregisterProvider,
+  type RegisterProviderResult,
+  type UnregisterProviderResult,
+} from './container.mts';
 import { SPI_VERSION } from './paths.mts';
 import type {
   ExecTransportConfig,
@@ -16,6 +21,29 @@ import type {
   WireRequestEnvelope,
   WireResponseEnvelope,
 } from './types.mts';
+
+export type SpiOperationName<TContract extends SpiContractDef> = Extract<keyof TContract['operations'], string>;
+
+export type SpiOperationHandler<TParams, TResult> = (
+  params: TParams,
+  context: WireRequestContext,
+) => Promise<TResult> | TResult;
+
+export type SpiOperationHandlers<TContract extends SpiContractDef> = {
+  readonly [TOp in SpiOperationName<TContract>]: SpiOperationHandler<
+    TContract['operations'][TOp]['params'],
+    TContract['operations'][TOp]['result']
+  >;
+};
+
+export interface RegisterProviderOptions {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly overrides?: Partial<ProviderDescriptor>;
+}
+
+export interface UnregisterProviderOptions {
+  readonly env?: NodeJS.ProcessEnv;
+}
 
 export class SpiOperationError extends Error {
   readonly code: SpiErrorCode;
@@ -43,11 +71,38 @@ export abstract class SpiProviderBase<TContract extends SpiContractDef> {
 
   abstract buildTransportFields(): Partial<ProviderDescriptor>;
 
-  abstract handle<TOp extends Extract<keyof TContract['operations'], string>>(
+  /**
+   * Override to provide a strongly-typed per-operation handler table with zero casts
+   * and compile-time parameter & return-type inference for every contract operation.
+   */
+  protected getHandlers(): Partial<SpiOperationHandlers<TContract>> {
+    return {};
+  }
+
+  /**
+   * Dispatches an operation to the typed handler table returned by `getHandlers()`,
+   * throwing a structured `UNSUPPORTED_OP` error when no handler is registered.
+   */
+  protected dispatchHandlers<TOp extends SpiOperationName<TContract>>(
     op: TOp,
     params: TContract['operations'][TOp]['params'],
-    context: WireRequestContext,
-  ): Promise<TContract['operations'][TOp]['result']> | TContract['operations'][TOp]['result'];
+    context: WireRequestContext = {},
+  ): Promise<TContract['operations'][TOp]['result']> | TContract['operations'][TOp]['result'] {
+    const handlers = this.getHandlers();
+    const handler = handlers[op];
+    if (typeof handler !== 'function') {
+      this.unsupportedOp(op);
+    }
+    return handler(params, context);
+  }
+
+  handle<TOp extends SpiOperationName<TContract>>(
+    op: TOp,
+    params: TContract['operations'][TOp]['params'],
+    context: WireRequestContext = {},
+  ): Promise<TContract['operations'][TOp]['result']> | TContract['operations'][TOp]['result'] {
+    return this.dispatchHandlers(op, params, context);
+  }
 
   protected unsupportedOp(op: string): never {
     throw new SpiOperationError('UNSUPPORTED_OP', `Provider "${this.id}" does not support op "${op}"`);
@@ -72,15 +127,11 @@ export abstract class SpiProviderBase<TContract extends SpiContractDef> {
     };
   }
 
-  register(opts?: { env?: NodeJS.ProcessEnv; overrides?: Partial<ProviderDescriptor> }): {
-    ok: true;
-    file: string;
-    descriptor: ProviderDescriptor;
-  } {
+  register(opts?: RegisterProviderOptions): RegisterProviderResult {
     return registerProvider(this.buildDescriptor(opts?.overrides), { env: opts?.env });
   }
 
-  unregister(opts?: { env?: NodeJS.ProcessEnv }): ReturnType<typeof unregisterProvider> {
+  unregister(opts?: UnregisterProviderOptions): UnregisterProviderResult {
     return unregisterProvider(this.contract, this.id, { env: opts?.env });
   }
 
@@ -163,7 +214,7 @@ export abstract class StaticProviderBase<TContract extends SpiContractDef> exten
     return { static: this.staticData };
   }
 
-  override handle<TOp extends Extract<keyof TContract['operations'], string>>(
+  override handle<TOp extends SpiOperationName<TContract>>(
     op: TOp,
   ): TContract['operations'][TOp]['result'] {
     if (Object.prototype.hasOwnProperty.call(this.staticData, op)) {

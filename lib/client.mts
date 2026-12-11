@@ -3,7 +3,7 @@
 // Middleware, Authoritative URI Scheme Handlers, Pluggable Validators, Catalog Client, TCK Runner, and Event Bus.
 
 import { SpiCatalogClient } from './catalog-client.mts';
-import { SpiContainer, SpiContainerBuilder } from './container.mts';
+import { SpiContainer, SpiContainerBuilder, type SpiContractInvoker } from './container.mts';
 import { SpiEventBus } from './events.mts';
 import { SpiPathResolver } from './paths.mts';
 import {
@@ -12,9 +12,21 @@ import {
   SingletonPort,
   type ContractPortOptions,
   type FallbackFn,
+  type FallbackInfo,
+  type PipelinePortOptions,
+  type SingletonPortOptions,
   type SpiContractPort,
 } from './ports.mts';
-import { ExecProviderBase, HybridProviderBase, SpiOperationError, SpiProviderBase, StaticProviderBase } from './provider-base.mts';
+import {
+  ExecProviderBase,
+  HybridProviderBase,
+  SpiOperationError,
+  SpiProviderBase,
+  StaticProviderBase,
+  type SpiOperationHandler,
+  type SpiOperationHandlers,
+  type SpiOperationName,
+} from './provider-base.mts';
 import { SemverRange, SemverVersion } from './semver.mts';
 import {
   CircuitBreakerMiddleware,
@@ -23,14 +35,26 @@ import {
   PipelineStrategyRegistry,
   SpiPipelineStrategy,
   TransformChainStrategy,
+  type RegisteredPipelineStrategy,
   type SpiInvocationMiddleware,
 } from './strategies.mts';
 import { SpiTckRunner } from './tck.mts';
-import { ExecTransport, IpcTransport, SpiTransport, StateTransport, StaticTransport, TransportRegistry } from './transports.mts';
+import {
+  ExecTransport,
+  IpcTransport,
+  SpiTransport,
+  StateTransport,
+  StaticTransport,
+  TransportRegistry,
+  type RegisteredSpiTransport,
+} from './transports.mts';
 import type {
+  AnyInjectedProviderEntry,
   ContractIdOf,
   ContractRegistryMap,
-  InjectedProvider,
+  DynamicInjectedProviderEntry,
+  InjectedProviderEntry,
+  SpiContractDef,
   SpiContractRegistry,
 } from './types.mts';
 import {
@@ -98,7 +122,21 @@ export {
   SpiValidationRule,
 };
 
-export type { ContractPortOptions, FallbackFn, SpiContractPort, SpiInvocationMiddleware };
+export type {
+  ContractPortOptions,
+  FallbackFn,
+  FallbackInfo,
+  PipelinePortOptions,
+  RegisteredPipelineStrategy,
+  RegisteredSpiTransport,
+  SingletonPortOptions,
+  SpiContractInvoker,
+  SpiContractPort,
+  SpiInvocationMiddleware,
+  SpiOperationHandler,
+  SpiOperationHandlers,
+  SpiOperationName,
+};
 
 export interface HarnessSpiClientOptions<TRegistry extends ContractRegistryMap<TRegistry> = SpiContractRegistry> {
   readonly env?: NodeJS.ProcessEnv;
@@ -145,12 +183,12 @@ export class HarnessSpiClientBuilder<TRegistry extends ContractRegistryMap<TRegi
     return this;
   }
 
-  withTransport(transport: SpiTransport<any>): this {
+  withTransport<TConfig>(transport: SpiTransport<TConfig>): this {
     this.containerBuilder.withTransport(transport);
     return this;
   }
 
-  withPipelineStrategy(strategy: SpiPipelineStrategy<any>): this {
+  withPipelineStrategy<TResult>(strategy: SpiPipelineStrategy<TResult>): this {
     this.containerBuilder.withPipelineStrategy(strategy);
     return this;
   }
@@ -162,15 +200,15 @@ export class HarnessSpiClientBuilder<TRegistry extends ContractRegistryMap<TRegi
 
   withInjectedProvider<TContract extends ContractIdOf<TRegistry>>(
     contractId: TContract,
-    provider: InjectedProvider<TRegistry[TContract]> | readonly InjectedProvider<TRegistry[TContract]>[],
+    provider: InjectedProviderEntry<TRegistry[TContract]>,
+  ): this;
+  withInjectedProvider<TContract extends SpiContractDef = SpiContractDef>(
+    contractId: string,
+    provider: InjectedProviderEntry<TContract> | DynamicInjectedProviderEntry,
   ): this;
   withInjectedProvider(
     contractId: string,
-    provider: InjectedProvider<any> | readonly InjectedProvider<any>[],
-  ): this;
-  withInjectedProvider(
-    contractId: string,
-    provider: InjectedProvider<any> | readonly InjectedProvider<any>[],
+    provider: DynamicInjectedProviderEntry | AnyInjectedProviderEntry,
   ): this {
     this.containerBuilder.inject(contractId, provider);
     return this;
@@ -280,9 +318,9 @@ export class HarnessSpiClient<TRegistry extends ContractRegistryMap<TRegistry> =
   /** Create a strongly-typed Singleton contract port bound to this client's IoC container. */
   singleton<TContract extends ContractIdOf<TRegistry>>(
     contractId: TContract,
-    opts: ContractPortOptions & { fallback?: FallbackFn<TRegistry[TContract]> } = {},
+    opts: SingletonPortOptions<TRegistry[TContract]> = {},
   ): SingletonPort<TRegistry[TContract]> {
-    return new SingletonPort<TRegistry[TContract]>(contractId, this.container as unknown as SpiContainer<any>, opts);
+    return new SingletonPort<TRegistry[TContract]>(contractId, this.container, opts);
   }
 
   /** Create a strongly-typed Collection (fan-out) contract port bound to this client's IoC container. */
@@ -290,14 +328,14 @@ export class HarnessSpiClient<TRegistry extends ContractRegistryMap<TRegistry> =
     contractId: TContract,
     opts: ContractPortOptions = {},
   ): CollectionPort<TRegistry[TContract]> {
-    return new CollectionPort<TRegistry[TContract]>(contractId, this.container as unknown as SpiContainer<any>, opts);
+    return new CollectionPort<TRegistry[TContract]>(contractId, this.container, opts);
   }
 
   /** Create a strongly-typed Pipeline (middleware chain) contract port bound to this client's IoC container. */
   pipeline<TContract extends ContractIdOf<TRegistry>>(
     contractId: TContract,
-    opts: ContractPortOptions & { policy?: string; fallback?: FallbackFn<TRegistry[TContract]> } = {},
+    opts: PipelinePortOptions<TRegistry[TContract]> = {},
   ): PipelinePort<TRegistry[TContract]> {
-    return new PipelinePort<TRegistry[TContract]>(contractId, this.container as unknown as SpiContainer<any>, opts);
+    return new PipelinePort<TRegistry[TContract]>(contractId, this.container, opts);
   }
 }

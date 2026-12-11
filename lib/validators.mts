@@ -81,6 +81,87 @@ export interface CapabilitiesValidationSubject {
   readonly file: string;
 }
 
+export interface ValidationCheckItem {
+  readonly id: string;
+  readonly passed: boolean;
+  readonly detail: string;
+}
+
+export interface ContractValidationResult {
+  readonly ok: boolean;
+  readonly target?: string;
+  readonly contractId?: string | null;
+  readonly version?: string | null;
+  readonly resolvedUri?: string | null;
+  readonly tckResolvedUri?: string | null;
+  readonly locationKind?: string | null;
+  readonly sha256?: string | null;
+  readonly checks: ValidationCheckItem[];
+  readonly errors: string[];
+  readonly warnings: string[];
+}
+
+export interface DescriptorValidationResult {
+  readonly ok: boolean;
+  readonly file: string | null;
+  readonly id?: string | null;
+  readonly contract?: string | null;
+  readonly contractVersion?: string | null;
+  readonly resolvedContractUri?: string | null;
+  readonly permissions?: PermissionCheckResult | null;
+  readonly health?: HealthCheckResult;
+  readonly errors: string[];
+  readonly warnings: string[];
+}
+
+export interface ResolvedCapabilityContractRef {
+  readonly ref: string;
+  readonly contract: string;
+  readonly version: string;
+  readonly resolvedUri?: string;
+  readonly locationKind?: string;
+}
+
+export interface CapabilitiesValidationResult {
+  readonly ok: boolean;
+  readonly file: string;
+  readonly plugin: string | null;
+  readonly version: string | null;
+  readonly resolvedContracts: ResolvedCapabilityContractRef[];
+  readonly errors: string[];
+  readonly warnings: string[];
+}
+
+export interface EnvelopeValidationResult {
+  readonly ok: boolean;
+  readonly file: string | null;
+  readonly kind?: string;
+  readonly resolvedContractUri?: string | null;
+  readonly errors: string[];
+  readonly warnings: string[];
+}
+
+export interface BindingsValidationResult {
+  readonly ok: boolean;
+  readonly scope: 'auto' | 'user' | 'workspace';
+  readonly file: string;
+  readonly errors: string[];
+  readonly warnings: string[];
+}
+
+export interface PluginValidationResult {
+  readonly ok: boolean;
+  readonly pluginDir: string;
+  readonly plugin: string | null;
+  readonly version: string | null;
+  readonly capabilities: CapabilitiesValidationResult;
+  readonly workspaceBindings: BindingsValidationResult | null;
+  readonly descriptorChecks: DescriptorValidationResult[];
+  readonly tckResults: TckVerificationResult[];
+  readonly errors: string[];
+  readonly warnings: string[];
+}
+
 function checkValueMatchesSchemaType(value: unknown, schemaType: string | readonly string[] | undefined): boolean {
   if (!schemaType) return true;
   const allowed = Array.isArray(schemaType) ? schemaType : [schemaType];
@@ -191,10 +272,10 @@ export class SpiValidator {
   async contract(
     target: string,
     { version = null, env = this.env, cwd = this.defaultCwd }: { readonly version?: string | null; readonly env?: NodeJS.ProcessEnv; readonly cwd?: string } = {},
-  ) {
+  ): Promise<ContractValidationResult> {
     const resolution = this.uriResolver.resolve(target, { version, env, cwd });
     if (!resolution.ok) {
-      return { ok: false, target, errors: [resolution.error], warnings: [] as string[], checks: [] as Array<{ id: string; passed: boolean; detail: string }> };
+      return { ok: false, target, errors: [resolution.error], warnings: [], checks: [] };
     }
 
     const fetched = await this.uriResolver.fetchContract(target, { version, env, cwd });
@@ -205,8 +286,8 @@ export class SpiValidator {
         resolvedUri: fetched.resolvedUri || resolution.resolvedContractUri,
         locationKind: resolution.locationKind,
         errors: [fetched.error || 'Failed to fetch contract'],
-        warnings: [] as string[],
-        checks: [] as Array<{ id: string; passed: boolean; detail: string }>,
+        warnings: [],
+        checks: [],
       };
     }
 
@@ -217,7 +298,7 @@ export class SpiValidator {
     const baseLint = lintContract({ contract, tck });
     const errors = [...baseLint.errors];
     const warnings = [...baseLint.warnings];
-    const checks: Array<{ id: string; passed: boolean; detail: string }> = [];
+    const checks: ValidationCheckItem[] = [];
 
     if (contract.uri !== undefined) {
       const uStr = String(contract.uri);
@@ -320,7 +401,7 @@ export class SpiValidator {
       env = this.env,
       cwd = this.defaultCwd,
     }: { readonly checkContract?: boolean; readonly env?: NodeJS.ProcessEnv; readonly cwd?: string } = {},
-  ) {
+  ): Promise<DescriptorValidationResult> {
     let file: string | null = null;
     let desc: ProviderDescriptor | null = null;
     if (typeof targetOrObj === 'string') {
@@ -462,7 +543,7 @@ export class SpiValidator {
       env = this.env,
       cwd = this.defaultCwd,
     }: { readonly checkContracts?: boolean; readonly env?: NodeJS.ProcessEnv; readonly cwd?: string } = {},
-  ) {
+  ): Promise<CapabilitiesValidationResult> {
     const abs = path.resolve(cwd, targetOrDir);
     const file = fs.existsSync(abs) && fs.statSync(abs).isDirectory() ? path.join(abs, 'capabilities.json') : abs;
     const manifest = readJsonSafe<CapabilitiesManifest | null>(file, null);
@@ -470,17 +551,17 @@ export class SpiValidator {
       return {
         ok: false,
         file,
-        plugin: null as string | null,
-        version: null as string | null,
+        plugin: null,
+        version: null,
         errors: [`Unreadable capabilities manifest: ${file}`],
-        warnings: [] as string[],
-        resolvedContracts: [] as Array<Record<string, unknown>>,
+        warnings: [],
+        resolvedContracts: [],
       };
     }
 
     const errors: string[] = [];
     const warnings: string[] = [];
-    const resolvedContracts: Array<Record<string, unknown>> = [];
+    const resolvedContracts: ResolvedCapabilityContractRef[] = [];
 
     if (!SUPPORTED_SPI_VERSIONS.includes(String(manifest.spiVersion || '') as (typeof SUPPORTED_SPI_VERSIONS)[number])) {
       errors.push(`Invalid or missing spiVersion "${manifest.spiVersion}".`);
@@ -618,7 +699,7 @@ export class SpiValidator {
       readonly env?: NodeJS.ProcessEnv;
       readonly cwd?: string;
     } = {},
-  ) {
+  ): Promise<EnvelopeValidationResult> {
     let obj: Record<string, unknown> | null = null;
     let file: string | null = null;
     if (typeof targetOrObj === 'string') {
@@ -744,7 +825,7 @@ export class SpiValidator {
       workspaceRoot = this.defaultCwd,
       env = this.env,
     }: { readonly scope?: 'auto' | 'user' | 'workspace'; readonly workspaceRoot?: string; readonly env?: NodeJS.ProcessEnv } = {},
-  ) {
+  ): BindingsValidationResult {
     let file: string;
     let detectedScope: 'auto' | 'user' | 'workspace' = scope;
     if (targetFile) {
@@ -832,7 +913,7 @@ export class SpiValidator {
       env = this.env,
       cwd = this.defaultCwd,
     }: { readonly runTck?: boolean; readonly env?: NodeJS.ProcessEnv; readonly cwd?: string } = {},
-  ) {
+  ): Promise<PluginValidationResult> {
     const absDir = path.resolve(cwd, pluginDir);
     const errors: string[] = [];
     const warnings: string[] = [];
@@ -841,7 +922,7 @@ export class SpiValidator {
     errors.push(...capRes.errors.map((e) => `[capabilities] ${e}`));
     warnings.push(...capRes.warnings.map((w) => `[capabilities] ${w}`));
 
-    let workspaceBindings: ReturnType<SpiValidator['bindings']> | null = null;
+    let workspaceBindings: BindingsValidationResult | null = null;
     const wsFile = path.join(absDir, '.harness-spi.json');
     if (fs.existsSync(wsFile)) {
       workspaceBindings = this.bindings(wsFile, { scope: 'workspace', workspaceRoot: absDir, env });
@@ -849,7 +930,7 @@ export class SpiValidator {
       warnings.push(...workspaceBindings.warnings.map((w) => `[.harness-spi.json] ${w}`));
     }
 
-    const descriptorChecks: Array<Awaited<ReturnType<SpiValidator['descriptor']>>> = [];
+    const descriptorChecks: DescriptorValidationResult[] = [];
     const tckResults: TckVerificationResult[] = [];
     const capJson = readJsonSafe<CapabilitiesManifest | null>(path.join(absDir, 'capabilities.json'), null);
     for (const p of capJson?.provides || []) {
@@ -897,21 +978,21 @@ export class SpiValidator {
 export async function validateContractArtifact(
   target: string,
   opts: { readonly version?: string | null; readonly env?: NodeJS.ProcessEnv; readonly cwd?: string } = {},
-) {
+): Promise<ContractValidationResult> {
   return new SpiValidator({ env: opts.env ?? process.env, cwd: opts.cwd ?? process.cwd() }).contract(target, opts);
 }
 
 export async function validateProviderDescriptor(
   targetOrObj: string | ProviderDescriptor,
   opts: { readonly checkContract?: boolean; readonly env?: NodeJS.ProcessEnv; readonly cwd?: string } = {},
-) {
+): Promise<DescriptorValidationResult> {
   return new SpiValidator({ env: opts.env ?? process.env, cwd: opts.cwd ?? process.cwd() }).descriptor(targetOrObj, opts);
 }
 
 export async function validateCapabilitiesManifest(
   targetOrDir: string,
   opts: { readonly checkContracts?: boolean; readonly env?: NodeJS.ProcessEnv; readonly cwd?: string } = {},
-) {
+): Promise<CapabilitiesValidationResult> {
   return new SpiValidator({ env: opts.env ?? process.env, cwd: opts.cwd ?? process.cwd() }).capabilities(targetOrDir, opts);
 }
 
@@ -924,20 +1005,20 @@ export async function validateWireOrEventEnvelope(
     readonly env?: NodeJS.ProcessEnv;
     readonly cwd?: string;
   } = {},
-) {
+): Promise<EnvelopeValidationResult> {
   return new SpiValidator({ env: opts.env ?? process.env, cwd: opts.cwd ?? process.cwd() }).envelope(targetOrObj, opts);
 }
 
 export function validateBindingsFile(
   targetFile: string | null = null,
   opts: { readonly scope?: 'auto' | 'user' | 'workspace'; readonly workspaceRoot?: string; readonly env?: NodeJS.ProcessEnv } = {},
-) {
+): BindingsValidationResult {
   return new SpiValidator({ env: opts.env ?? process.env, cwd: opts.workspaceRoot ?? process.cwd() }).bindings(targetFile, opts);
 }
 
 export async function validatePluginRepo(
   pluginDir: string,
   opts: { readonly runTck?: boolean; readonly env?: NodeJS.ProcessEnv; readonly cwd?: string } = {},
-) {
+): Promise<PluginValidationResult> {
   return new SpiValidator({ env: opts.env ?? process.env, cwd: opts.cwd ?? process.cwd() }).plugin(pluginDir, opts);
 }

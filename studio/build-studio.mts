@@ -8,7 +8,13 @@ import * as esbuild from 'esbuild';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
-export async function buildStudio(): Promise<{ readonly ok: true; readonly outPath: string; readonly bytes: number }> {
+export interface BuildStudioResult {
+  readonly ok: true;
+  readonly outPath: string;
+  readonly bytes: number;
+}
+
+export async function buildStudio(): Promise<BuildStudioResult> {
   const css = fs.readFileSync(path.join(ROOT, 'studio', 'styles.css'), 'utf8');
   const bundled = await esbuild.build({
     entryPoints: [path.join(ROOT, 'studio', 'main.ts')],

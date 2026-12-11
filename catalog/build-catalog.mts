@@ -16,7 +16,7 @@ import { TEMPLATES } from './src/templates.mts';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const OUT = path.join(ROOT, 'dist', 'catalog');
-const CATALOG_VERSION = '0.6.0';
+const CATALOG_VERSION = '0.6.1';
 const SPI_VERSION = '0.2';
 
 function sha256(str: string): string {
@@ -36,7 +36,19 @@ function tokenize(text: unknown): string[] {
     .filter((t) => t.length >= 2);
 }
 
-export function buildCatalog(outDir: string = OUT) {
+export interface BuildCatalogResult {
+  readonly ok: true;
+  readonly outDir: string;
+  readonly contracts: number;
+  readonly baseObjects: number;
+  readonly patterns: number;
+  readonly schemas: number;
+  readonly tckSuites: number;
+  readonly templates: number;
+  readonly indexedFiles: number;
+}
+
+export function buildCatalog(outDir: string = OUT): BuildCatalogResult {
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir, { recursive: true });
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Reference voice-profile@0.1 provider implementing ASD-STE100 (Simplified Technical English — Controlled Natural Language).
 import { fileURLToPath } from 'node:url';
-import { ExecProviderBase } from '../../lib/provider-base.mts';
+import { ExecProviderBase, type SpiOperationHandlers } from '../../lib/provider-base.mts';
 import type {
   ExecTransportConfig,
   VoiceAuditResult,
@@ -256,23 +256,13 @@ export class AsdSte100Provider extends ExecProviderBase<VoiceProfileV01> {
     };
   }
 
-  handle<TOp extends Extract<keyof VoiceProfileV01['operations'], string>>(
-    op: TOp,
-    params: VoiceProfileV01['operations'][TOp]['params'],
-  ): VoiceProfileV01['operations'][TOp]['result'] {
-    if (op === 'get-profile') {
-      return this.getProfile() as VoiceProfileV01['operations'][TOp]['result'];
-    }
-    if (op === 'render-directives') {
-      return this.renderDirectives(params as { audience?: string; channel?: string; task?: string; intensity?: number }) as VoiceProfileV01['operations'][TOp]['result'];
-    }
-    if (op === 'transform-text') {
-      return this.transformText(params as { text: string; contentType?: string }) as VoiceProfileV01['operations'][TOp]['result'];
-    }
-    if (op === 'audit-text') {
-      return this.auditText(params as { text: string; contentType?: string }) as VoiceProfileV01['operations'][TOp]['result'];
-    }
-    this.unsupportedOp(op);
+  protected override getHandlers(): SpiOperationHandlers<VoiceProfileV01> {
+    return {
+      'get-profile': () => this.getProfile(),
+      'render-directives': (params) => this.renderDirectives(params),
+      'transform-text': (params) => this.transformText(params),
+      'audit-text': (params) => this.auditText(params),
+    };
   }
 }
 

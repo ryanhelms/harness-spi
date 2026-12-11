@@ -17,6 +17,8 @@ import {
   projectFields,
   searchCatalogIndex,
   type BaseObjectArtifact,
+  type ConstructionBundleResult,
+  type ConstructionBundleSuccess,
   type SearchCatalogResult,
   type SearchIndex,
   type SearchQueryParams,
@@ -39,15 +41,163 @@ export interface ResolvedCatalogEntry {
   readonly cacheTtlSeconds?: number;
 }
 
+export interface ResolvedCatalogsConfig {
+  readonly mode: CatalogMode;
+  readonly catalogs: ResolvedCatalogEntry[];
+}
+
 export interface CatalogFetchMeta {
-  readonly catalogId: string;
+  readonly catalogId?: string;
   readonly source: string;
-  readonly fromCache: boolean;
+  readonly fromCache?: boolean;
   readonly revalidated304?: boolean;
   readonly offlineFallback?: boolean;
   readonly resolvedContractUri?: string;
   readonly resolvedVersion?: string | null;
 }
+
+export interface CatalogFetchErrorItem {
+  readonly catalogId: string;
+  readonly error: string;
+}
+
+export interface CatalogFetchSuccess<T> {
+  readonly ok: true;
+  readonly data: T;
+  readonly meta: CatalogFetchMeta;
+}
+
+export interface CatalogFetchFailure {
+  readonly ok: false;
+  readonly code?: string;
+  readonly error: string;
+  readonly catalogId?: string;
+  readonly errors?: CatalogFetchErrorItem[];
+}
+
+export type CatalogFetchResult<T> = CatalogFetchSuccess<T> | CatalogFetchFailure;
+
+export interface DiscoveredCatalogCounts {
+  readonly contracts: number;
+  readonly baseObjects: number;
+  readonly patterns: number;
+}
+
+export interface DiscoveredCatalogInfo {
+  readonly id: string;
+  readonly source: string;
+  readonly ok: boolean;
+  readonly error?: string;
+  readonly transport?: string;
+  readonly fromCache?: boolean;
+  readonly catalogVersion?: string;
+  readonly spiVersion?: string;
+  readonly integritySha256?: string | null;
+  readonly capabilities?: Record<string, unknown>;
+  readonly counts?: DiscoveredCatalogCounts;
+}
+
+export interface CatalogContractSummary {
+  readonly id: string;
+  readonly version?: string;
+  readonly name?: string;
+  readonly cardinality?: string;
+  readonly failMode?: string;
+  readonly summary?: string;
+  readonly catalogId: string;
+  readonly [key: string]: unknown;
+}
+
+export interface CatalogBaseObjectSummary {
+  readonly id: string;
+  readonly name?: string;
+  readonly languages?: readonly string[];
+  readonly summary?: string;
+  readonly catalogId: string;
+  readonly [key: string]: unknown;
+}
+
+export interface CatalogPatternSummary {
+  readonly id: string;
+  readonly name?: string;
+  readonly cardinality?: string;
+  readonly summary?: string;
+  readonly catalogId: string;
+  readonly [key: string]: unknown;
+}
+
+export interface CatalogDiscoverResult {
+  readonly ok: boolean;
+  readonly mode: CatalogMode;
+  readonly catalogs: DiscoveredCatalogInfo[];
+  readonly contracts: CatalogContractSummary[];
+  readonly baseObjects: CatalogBaseObjectSummary[];
+  readonly patterns: CatalogPatternSummary[];
+}
+
+export interface CatalogSearchResult extends SearchCatalogResult {
+  readonly source?: string;
+  readonly catalogId?: string;
+}
+
+export interface CatalogIndexSectionSuccess {
+  readonly ok: true;
+  readonly spiVersion?: string;
+  readonly count?: number;
+  readonly items?: readonly Record<string, unknown>[];
+  readonly meta: CatalogFetchMeta;
+  readonly [key: string]: unknown;
+}
+
+export type CatalogIndexSectionResult = CatalogIndexSectionSuccess | CatalogFetchFailure;
+
+export interface CatalogSchemaSuccess {
+  readonly ok: true;
+  readonly id: string;
+  readonly schema: Record<string, unknown>;
+  readonly meta: CatalogFetchMeta;
+}
+
+export type CatalogSchemaResult = CatalogSchemaSuccess | CatalogFetchFailure;
+
+export interface CatalogPatternSuccess {
+  readonly ok: true;
+  readonly id: string;
+  readonly pattern: Record<string, unknown>;
+  readonly meta: CatalogFetchMeta;
+}
+
+export type CatalogPatternResult = CatalogPatternSuccess | CatalogFetchFailure;
+
+export interface CatalogTemplateSuccess {
+  readonly ok: true;
+  readonly id: string;
+  readonly template: Record<string, unknown>;
+  readonly meta: CatalogFetchMeta;
+}
+
+export type CatalogTemplateResult = CatalogTemplateSuccess | CatalogFetchFailure;
+
+export interface CatalogBaseObjectSuccess {
+  readonly ok: true;
+  readonly baseObject: BaseObjectArtifact | Record<string, unknown>;
+  readonly meta: CatalogFetchMeta;
+}
+
+export type CatalogBaseObjectResult = CatalogBaseObjectSuccess | CatalogFetchFailure;
+
+export interface CatalogConstructionBundleSuccess extends ConstructionBundleSuccess {
+  readonly meta?: CatalogFetchMeta;
+}
+
+export interface CatalogConstructionBundleFailure {
+  readonly ok: false;
+  readonly error?: string;
+  readonly code?: string;
+  readonly resolvedUri?: string | null;
+}
+
+export type CatalogConstructionBundleResult = CatalogConstructionBundleSuccess | CatalogConstructionBundleFailure;
 
 function isAllowedHttpUrl(rawUrl: string): { readonly ok: true; readonly url: URL } | { readonly ok: false; readonly reason: string } {
   let u: URL;
@@ -66,10 +216,7 @@ function isAllowedHttpUrl(rawUrl: string): { readonly ok: true; readonly url: UR
   return { ok: false, reason: `Unsupported catalog protocol: ${u.protocol}` };
 }
 
-export function resolveConfiguredCatalogs({ env = process.env }: { readonly env?: NodeJS.ProcessEnv } = {}): {
-  readonly mode: CatalogMode;
-  readonly catalogs: ResolvedCatalogEntry[];
-} {
+export function resolveConfiguredCatalogs({ env = process.env }: { readonly env?: NodeJS.ProcessEnv } = {}): ResolvedCatalogsConfig {
   const cfg = readSpiConfig({ env });
   const list: ResolvedCatalogEntry[] = [];
 
@@ -314,11 +461,8 @@ export class SpiCatalogClient {
   async fetchJsonAcrossCatalogs<T = Record<string, unknown>>(
     relPath: string,
     opts: { readonly query?: Record<string, string | number | null | undefined> | null; readonly skipIntegrityCheck?: boolean } = {},
-  ): Promise<
-    | { readonly ok: true; readonly data: T; readonly meta: CatalogFetchMeta }
-    | { readonly ok: false; readonly code?: string; readonly error: string; readonly catalogId?: string; readonly errors?: Array<{ catalogId: string; error: string }> }
-  > {
-    const errors: Array<{ catalogId: string; error: string }> = [];
+  ): Promise<CatalogFetchResult<T>> {
+    const errors: CatalogFetchErrorItem[] = [];
     for (const cat of this.catalogs) {
       const res = await this.fetchResourceRaw(cat, relPath, opts);
       if (res.ok) {
@@ -347,11 +491,11 @@ export class SpiCatalogClient {
     return { ok: false, error: errors[0]?.error || `Resource not found: ${relPath}`, errors };
   }
 
-  async discoverCatalogs() {
-    const discovered: Array<Record<string, unknown>> = [];
-    const contractsById = new Map<string, Record<string, unknown>>();
-    const baseObjectsById = new Map<string, Record<string, unknown>>();
-    const patternsById = new Map<string, Record<string, unknown>>();
+  async discoverCatalogs(): Promise<CatalogDiscoverResult> {
+    const discovered: DiscoveredCatalogInfo[] = [];
+    const contractsById = new Map<string, CatalogContractSummary>();
+    const baseObjectsById = new Map<string, CatalogBaseObjectSummary>();
+    const patternsById = new Map<string, CatalogPatternSummary>();
 
     for (const cat of this.catalogs) {
       const wk = await this.fetchResourceRaw(cat, '/.well-known/harness-spi.json', { skipIntegrityCheck: true });
@@ -402,7 +546,7 @@ export class SpiCatalogClient {
     };
   }
 
-  async searchFramework(params: SearchQueryParams = {}): Promise<SearchCatalogResult & { readonly source?: string; readonly catalogId?: string }> {
+  async searchFramework(params: SearchQueryParams = {}): Promise<CatalogSearchResult> {
     const primary = this.catalogs[0];
     if (primary && !primary.source.startsWith('file://') && this.mode !== 'local-only') {
       const httpSearch = await this.fetchResourceRaw(primary, '/v0.1/search', {
@@ -446,27 +590,27 @@ export class SpiCatalogClient {
     return this.uriResolver.fetchContract(id, { version, range, fields, env: this.env, cwd });
   }
 
-  async listIndexSection(section: string): Promise<Record<string, unknown>> {
+  async listIndexSection(section: string): Promise<CatalogIndexSectionResult> {
     const res = await this.fetchJsonAcrossCatalogs<Record<string, unknown>>(`/v0.1/${section}/index.json`);
     if (!res.ok) return res;
     return { ok: true, ...res.data, meta: res.meta };
   }
 
-  async getSchema(id: string): Promise<Record<string, unknown>> {
+  async getSchema(id: string): Promise<CatalogSchemaResult> {
     const clean = String(id || '').replace(/\.schema\.json$/, '');
     const res = await this.fetchJsonAcrossCatalogs<Record<string, unknown>>(`/v0.1/schemas/${clean}.schema.json`);
     if (!res.ok) return res;
     return { ok: true, id: clean, schema: res.data, meta: res.meta };
   }
 
-  async getPattern(id: string): Promise<Record<string, unknown>> {
+  async getPattern(id: string): Promise<CatalogPatternResult> {
     const clean = String(id || '').replace(/\.json$/, '');
     const res = await this.fetchJsonAcrossCatalogs<Record<string, unknown>>(`/v0.1/patterns/${clean}.json`);
     if (!res.ok) return res;
     return { ok: true, id: clean, pattern: res.data, meta: res.meta };
   }
 
-  async getTemplate(id: string): Promise<Record<string, unknown>> {
+  async getTemplate(id: string): Promise<CatalogTemplateResult> {
     const clean = String(id || '').replace(/\.json$/, '');
     const res = await this.fetchJsonAcrossCatalogs<Record<string, unknown>>(`/v0.1/templates/${clean}.json`);
     if (!res.ok) return res;
@@ -476,18 +620,24 @@ export class SpiCatalogClient {
   async getBaseObject(
     id: string,
     { lang = null, fields = null }: { readonly lang?: string | null; readonly fields?: string | null } = {},
-  ): Promise<Record<string, unknown>> {
+  ): Promise<CatalogBaseObjectResult> {
     const primary = this.catalogs[0];
     if ((lang || fields) && primary && !primary.source.startsWith('file://') && this.mode !== 'local-only') {
       const res = await this.fetchResourceRaw(primary, `/v0.1/base-objects/${id}.json`, {
         query: { lang, fields },
         skipIntegrityCheck: true,
       });
-      if (res.ok) return { ok: true, baseObject: JSON.parse(res.raw), meta: { catalogId: primary.id, source: 'http-projected' } };
+      if (res.ok) {
+        return {
+          ok: true,
+          baseObject: JSON.parse(res.raw) as BaseObjectArtifact,
+          meta: { catalogId: primary.id, source: 'http-projected', fromCache: res.fromCache },
+        };
+      }
     }
     const res = await this.fetchJsonAcrossCatalogs<BaseObjectArtifact>(`/v0.1/base-objects/${id}.json`);
     if (!res.ok) return res;
-    let obj: Record<string, unknown> = res.data;
+    let obj: BaseObjectArtifact | Record<string, unknown> = res.data;
     if (lang) obj = filterBaseObjectLang(obj as BaseObjectArtifact, lang);
     if (fields) obj = projectFields(obj, fields);
     return { ok: true, baseObject: obj, meta: res.meta };
@@ -514,12 +664,14 @@ export class SpiCatalogClient {
     readonly lang?: string;
     readonly transport?: string;
     readonly cwd?: string;
-  }): Promise<Record<string, unknown>> {
+  }): Promise<CatalogConstructionBundleResult> {
     const resolution = this.uriResolver.resolve(contractId, { version, env: this.env, cwd });
-    if (!resolution.ok) return { ...resolution };
+    if (!resolution.ok) return { ok: false, error: resolution.error, code: resolution.code };
 
     const cRes = await this.uriResolver.fetchContract(contractId, { version, env: this.env, cwd });
-    if (!cRes.ok || !cRes.contract) return { ...cRes };
+    if (!cRes.ok || !cRes.contract) {
+      return { ok: false, error: cRes.error || 'Failed to fetch contract', code: cRes.code, resolvedUri: cRes.resolvedUri };
+    }
     const resolvedChannel = cRes.contract.id || resolution.contractId || contractId;
     const resolvedVersion = version || resolution.requestedVersion || cRes.contract.version || null;
     const tckRes = await this.uriResolver.fetchTck(contractId, { version: resolvedVersion, env: this.env, cwd });
@@ -536,8 +688,10 @@ export class SpiCatalogClient {
         skipIntegrityCheck: true,
       });
       if (res.ok) {
+        const parsed = JSON.parse(res.raw) as ConstructionBundleResult;
+        if (!parsed.ok) return parsed;
         return {
-          ...(JSON.parse(res.raw) as Record<string, unknown>),
+          ...parsed,
           meta: { catalogId: primary.id, source: 'http-bundle', resolvedContractUri: cRes.meta?.resolvedUri },
         };
       }
@@ -567,6 +721,7 @@ export class SpiCatalogClient {
       if (r.ok) cache.set(p, r.data);
     }
     const bundle = buildConstructionBundle((p) => cache.get(p) || null, { contractId: resolvedChannel, role, lang, transport });
+    if (!bundle.ok) return bundle;
     return {
       ...bundle,
       meta: {

@@ -2,7 +2,7 @@
 // Executes ANY contract's HTTP/cached .tck.json suite against static, state, exec, ipc, or hybrid providers!
 import path from 'node:path';
 import { SpiCatalogClient } from './catalog-client.mts';
-import { SpiContainer, checkDescriptorHealth, listProviders } from './container.mts';
+import { SpiContainer, checkDescriptorHealth, listProviders, type SpiContractInvoker } from './container.mts';
 import { checkDescriptorPermissions, readJsonSafe } from './paths.mts';
 import {
   channelToDefaultVersion,
@@ -92,15 +92,23 @@ function evaluateAssertions(result: unknown, assertions: readonly TckAssertion[]
   return failures;
 }
 
+export interface SpiTckRunnerOptions {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly workspaceRoot?: string;
+  readonly catalogClient?: SpiCatalogClient;
+  readonly container?: SpiContractInvoker;
+  readonly uriResolver?: ContractUriResolver;
+}
+
 /**
  * Extensible Technology Compatibility Kit (TCK) verification runner.
- * Injectable with custom `SpiContainer`, `ContractUriResolver`, or `SpiCatalogClient`.
+ * Injectable with custom `SpiContractInvoker` (`SpiContainer`), `ContractUriResolver`, or `SpiCatalogClient`.
  */
 export class SpiTckRunner {
   private readonly env: NodeJS.ProcessEnv;
   private readonly defaultWorkspaceRoot: string;
   private readonly catalogClient?: SpiCatalogClient;
-  private readonly container?: SpiContainer<any>;
+  private readonly container?: SpiContractInvoker;
   private readonly uriResolver?: ContractUriResolver;
 
   constructor({
@@ -109,13 +117,7 @@ export class SpiTckRunner {
     catalogClient,
     container,
     uriResolver,
-  }: {
-    readonly env?: NodeJS.ProcessEnv;
-    readonly workspaceRoot?: string;
-    readonly catalogClient?: SpiCatalogClient;
-    readonly container?: SpiContainer<any>;
-    readonly uriResolver?: ContractUriResolver;
-  } = {}) {
+  }: SpiTckRunnerOptions = {}) {
     this.env = env;
     this.defaultWorkspaceRoot = workspaceRoot;
     this.catalogClient = catalogClient;

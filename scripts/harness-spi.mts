@@ -3,11 +3,17 @@
 // Every MCP tool and resource executes this CLI binary directly.
 import fs from 'node:fs';
 import path from 'node:path';
-import { runCliAction } from '../lib/cli-core.mts';
+import { runCliAction, type CliActionResultUnion } from '../lib/cli-core.mts';
 import { startMcpStdioServer } from '../lib/mcp.mts';
+import type { ProviderDescriptor } from '../lib/types.mts';
 import { startCatalogServer } from '../server/node-server.mts';
 
-function parseFlags(argv: readonly string[]): { readonly positional: string[]; readonly flags: Record<string, string | boolean> } {
+interface ParsedCliArgs {
+  readonly positional: string[];
+  readonly flags: Record<string, string | boolean>;
+}
+
+function parseFlags(argv: readonly string[]): ParsedCliArgs {
   const positional: string[] = [];
   const flags: Record<string, string | boolean> = {};
   for (let i = 0; i < argv.length; i += 1) {
@@ -31,6 +37,19 @@ function parseFlags(argv: readonly string[]): { readonly positional: string[]; r
     }
   }
   return { positional, flags };
+}
+
+function flagStr(flags: Record<string, string | boolean>, ...keys: string[]): string | undefined {
+  for (const key of keys) {
+    const val = flags[key];
+    if (typeof val === 'string') return val;
+  }
+  return undefined;
+}
+
+function flagCsv(flags: Record<string, string | boolean>, key: string): string[] | null {
+  const raw = flagStr(flags, key);
+  return raw !== undefined ? raw.split(',').map((s) => s.trim()).filter(Boolean) : null;
 }
 
 function parseJsonFlag(raw: string, name: string): unknown {
@@ -109,12 +128,14 @@ async function main(): Promise<void> {
   }
 
   if (cmd === 'serve') {
-    const port = flags.port ? Number(flags.port) : 4173;
-    const host = typeof flags.host === 'string' ? flags.host : '127.0.0.1';
+    const portRaw = flagStr(flags, 'port');
+    const port = portRaw ? Number(portRaw) : 4173;
+    const host = flagStr(flags, 'host') ?? '127.0.0.1';
+    const catalogDirFlag = flagStr(flags, 'catalog-dir');
     const srv = await startCatalogServer({
       host,
       port,
-      ...(typeof flags['catalog-dir'] === 'string' ? { catalogDir: path.resolve(flags['catalog-dir']) } : {}),
+      ...(catalogDirFlag ? { catalogDir: path.resolve(catalogDirFlag) } : {}),
     });
     process.stdout.write(
       `${JSON.stringify({ ok: true, listening: srv.baseUrl, wellKnown: srv.wellKnownUrl }, null, 2)}\n`,
@@ -122,236 +143,251 @@ async function main(): Promise<void> {
     return;
   }
 
-  let res: any;
+  let res: CliActionResultUnion;
   if (cmd === 'catalog' && (sub === 'discover' || !sub)) {
     res = await runCliAction('catalog.discover', {});
   } else if (cmd === 'search') {
     res = await runCliAction('search', {
-      q: typeof flags.q === 'string' ? flags.q : positional.slice(1).join(' '),
-      kind: flags.kind,
-      cardinality: flags.cardinality,
-      transport: flags.transport,
-      lang: flags.lang,
-      feature: flags.feature,
-      tag: flags.tag,
-      maxTokens: flags['max-tokens'],
-      limit: flags.limit,
+      q: flagStr(flags, 'q') ?? positional.slice(1).join(' '),
+      kind: flagStr(flags, 'kind'),
+      cardinality: flagStr(flags, 'cardinality'),
+      transport: flagStr(flags, 'transport'),
+      lang: flagStr(flags, 'lang'),
+      feature: flagStr(flags, 'feature'),
+      tag: flagStr(flags, 'tag'),
+      maxTokens: flagStr(flags, 'max-tokens'),
+      limit: flagStr(flags, 'limit'),
     });
   } else if (cmd === 'schemas' && (sub === 'list' || !sub)) {
     res = await runCliAction('schemas.list', {});
   } else if (cmd === 'schemas' && sub === 'get') {
-    res = await runCliAction('schemas.get', { id: arg1 || flags.id });
+    res = await runCliAction('schemas.get', { id: arg1 || flagStr(flags, 'id') });
   } else if (cmd === 'patterns' && (sub === 'list' || !sub)) {
     res = await runCliAction('patterns.list', {});
   } else if (cmd === 'patterns' && sub === 'get') {
-    res = await runCliAction('patterns.get', { id: arg1 || flags.id });
+    res = await runCliAction('patterns.get', { id: arg1 || flagStr(flags, 'id') });
   } else if (cmd === 'templates' && (sub === 'list' || !sub)) {
     res = await runCliAction('templates.list', {});
   } else if (cmd === 'templates' && sub === 'get') {
-    res = await runCliAction('templates.get', { id: arg1 || flags.id });
+    res = await runCliAction('templates.get', { id: arg1 || flagStr(flags, 'id') });
   } else if (cmd === 'base-objects' && (sub === 'list' || !sub)) {
     res = await runCliAction('baseObjects.list', {});
   } else if (cmd === 'base-objects' && sub === 'get') {
-    res = await runCliAction('baseObjects.get', { id: arg1 || flags.id, lang: flags.lang, fields: flags.fields });
+    res = await runCliAction('baseObjects.get', {
+      id: arg1 || flagStr(flags, 'id'),
+      lang: flagStr(flags, 'lang'),
+      fields: flagStr(flags, 'fields'),
+    });
   } else if (cmd === 'contract' && sub === 'resolve') {
     res = await runCliAction('contract.resolve', {
-      contract: arg1 || flags.contract || flags.uri,
-      version: flags.version || null,
-      range: flags.range || null,
+      contract: arg1 || flagStr(flags, 'contract', 'uri'),
+      version: flagStr(flags, 'version') || null,
+      range: flagStr(flags, 'range') || null,
     });
   } else if (cmd === 'contract' && sub === 'get') {
     res = await runCliAction('contract.get', {
-      contract: arg1 || flags.contract || flags.uri,
-      version: flags.version || null,
-      range: flags.range || null,
-      fields: flags.fields,
+      contract: arg1 || flagStr(flags, 'contract', 'uri'),
+      version: flagStr(flags, 'version') || null,
+      range: flagStr(flags, 'range') || null,
+      fields: flagStr(flags, 'fields'),
     });
   } else if (cmd === 'contract' && sub === 'versions') {
-    res = await runCliAction('contract.versions', { contract: arg1 || flags.contract || flags.uri });
+    res = await runCliAction('contract.versions', { contract: arg1 || flagStr(flags, 'contract', 'uri') });
   } else if (cmd === 'contract' && sub === 'init') {
     res = await runCliAction('contract.init', {
-      contract: arg1 || flags.contract,
-      version: flags.version || null,
-      name: flags.name,
-      cardinality: flags.cardinality || 'singleton',
-      failMode: flags['fail-mode'],
-      summary: flags.summary || '',
-      dir: flags.dir || process.cwd(),
+      contract: arg1 || flagStr(flags, 'contract'),
+      version: flagStr(flags, 'version') || null,
+      name: flagStr(flags, 'name'),
+      cardinality: flagStr(flags, 'cardinality') || 'singleton',
+      failMode: flagStr(flags, 'fail-mode'),
+      summary: flagStr(flags, 'summary') || '',
+      dir: flagStr(flags, 'dir') || process.cwd(),
     });
   } else if (cmd === 'contract' && sub === 'lint') {
-    res = await runCliAction('contract.lint', { path: arg1 || flags.dir || flags.file || flags.target });
+    res = await runCliAction('contract.lint', { path: arg1 || flagStr(flags, 'dir', 'file', 'target') });
   } else if ((cmd === 'contract' && sub === 'validate') || (cmd === 'validate' && sub === 'contract')) {
     res = await runCliAction('contract.validate', {
-      target: arg1 || flags.target || flags.contract || flags.uri || flags.dir || flags.file,
-      version: flags.version || null,
+      target: arg1 || flagStr(flags, 'target', 'contract', 'uri', 'dir', 'file'),
+      version: flagStr(flags, 'version') || null,
     });
   } else if (cmd === 'contract' && sub === 'install-local') {
     res = await runCliAction('contract.installLocal', {
-      dir: arg1 || flags.dir || flags.file,
-      scope: flags.scope || 'user',
-      workspace: flags.workspace,
+      dir: arg1 || flagStr(flags, 'dir', 'file'),
+      scope: flagStr(flags, 'scope') || 'user',
+      workspace: flagStr(flags, 'workspace'),
     });
   } else if (cmd === 'contract' && sub === 'diff') {
-    res = await runCliAction('contract.diff', { oldPath: arg1 || flags.old, newPath: arg2 || flags.new });
+    res = await runCliAction('contract.diff', {
+      oldPath: arg1 || flagStr(flags, 'old'),
+      newPath: arg2 || flagStr(flags, 'new'),
+    });
   } else if (cmd === 'contract' && sub === 'publish') {
     res = await runCliAction('contract.publish', {
-      dir: arg1 || flags.dir,
-      registry: flags.registry,
-      tokenEnv: flags['token-env'],
+      dir: arg1 || flagStr(flags, 'dir'),
+      registry: flagStr(flags, 'registry'),
+      tokenEnv: flagStr(flags, 'token-env'),
     });
   } else if (cmd === 'validate' && sub === 'descriptor') {
+    const jsonInput = flagStr(flags, 'json-input');
     res = await runCliAction('validate.descriptor', {
-      file: arg1 || flags.file,
-      descriptorObj: typeof flags['json-input'] === 'string' ? parseJsonFlag(flags['json-input'], 'json-input') : null,
+      file: arg1 || flagStr(flags, 'file'),
+      descriptorObj: jsonInput ? (parseJsonFlag(jsonInput, 'json-input') as ProviderDescriptor) : null,
       checkContract: !flags['no-contract-check'],
     });
   } else if (cmd === 'validate' && sub === 'capabilities') {
     res = await runCliAction('validate.capabilities', {
-      path: arg1 || flags.path || flags.dir || flags.file || process.cwd(),
+      path: arg1 || flagStr(flags, 'path', 'dir', 'file') || process.cwd(),
       checkContracts: !flags['no-contract-check'],
     });
   } else if (cmd === 'validate' && sub === 'envelope') {
+    const jsonInput = flagStr(flags, 'json-input');
     res = await runCliAction('validate.envelope', {
-      file: arg1 || flags.file,
-      envelopeObj: typeof flags['json-input'] === 'string' ? parseJsonFlag(flags['json-input'], 'json-input') : null,
-      kind: flags.kind || 'auto',
-      contract: flags.contract || null,
-      op: flags.op || null,
+      file: arg1 || flagStr(flags, 'file'),
+      envelopeObj: jsonInput ? (parseJsonFlag(jsonInput, 'json-input') as Record<string, unknown>) : null,
+      kind: flagStr(flags, 'kind') || 'auto',
+      contract: flagStr(flags, 'contract') || null,
+      op: flagStr(flags, 'op') || null,
     });
   } else if (cmd === 'validate' && sub === 'bindings') {
     res = await runCliAction('validate.bindings', {
-      file: arg1 || flags.file || null,
-      scope: flags.scope || 'auto',
-      workspace: flags.workspace,
+      file: arg1 || flagStr(flags, 'file') || null,
+      scope: flagStr(flags, 'scope') || 'auto',
+      workspace: flagStr(flags, 'workspace'),
     });
   } else if (cmd === 'validate' && sub === 'plugin') {
     res = await runCliAction('validate.plugin', {
-      dir: arg1 || flags.dir || process.cwd(),
+      dir: arg1 || flagStr(flags, 'dir') || process.cwd(),
       runTck: Boolean(flags['run-tck']),
     });
   } else if (cmd === 'semver' && (sub === 'check' || !sub)) {
     res = await runCliAction('semver.check', {
-      version: arg1 || flags.version,
-      range: arg2 || flags.range || null,
-      channel: flags.channel || null,
-      compareTo: flags['compare-to'] || null,
-      ref: flags.ref || null,
+      version: arg1 || flagStr(flags, 'version'),
+      range: arg2 || flagStr(flags, 'range') || null,
+      channel: flagStr(flags, 'channel') || null,
+      compareTo: flagStr(flags, 'compare-to') || null,
+      ref: flagStr(flags, 'ref') || null,
       includePrerelease: Boolean(flags['include-prerelease']),
     });
   } else if (cmd === 'federate' && (sub === 'register' || !sub)) {
     res = await runCliAction('federate.register', {
-      wellKnownUrl: arg1 || sub || flags.url,
-      registry: flags.registry,
-      tokenEnv: flags['token-env'],
+      wellKnownUrl: arg1 || sub || flagStr(flags, 'url'),
+      registry: flagStr(flags, 'registry'),
+      tokenEnv: flagStr(flags, 'token-env'),
     });
   } else if (cmd === 'feed') {
-    res = await runCliAction('feed', { registry: flags.registry });
+    res = await runCliAction('feed', { registry: flagStr(flags, 'registry') });
   } else if (cmd === 'construct' && sub === 'plan') {
     res = await runCliAction('construct.plan', {
-      contract: flags.contract || arg1,
-      version: flags.version || null,
-      role: flags.role || 'provider',
-      pluginName: flags['plugin-name'],
-      providerId: flags['provider-id'],
-      lang: flags.lang || 'esm',
-      transport: flags.transport || 'exec',
-      features: typeof flags.features === 'string' ? flags.features.split(',').map((s) => s.trim()).filter(Boolean) : null,
+      contract: flagStr(flags, 'contract') || arg1,
+      version: flagStr(flags, 'version') || null,
+      role: flagStr(flags, 'role') || 'provider',
+      pluginName: flagStr(flags, 'plugin-name'),
+      providerId: flagStr(flags, 'provider-id'),
+      lang: flagStr(flags, 'lang') || 'esm',
+      transport: flagStr(flags, 'transport') || 'exec',
+      features: flagCsv(flags, 'features'),
     });
   } else if (cmd === 'providers' && (sub === 'list' || !sub)) {
-    res = await runCliAction('providers.list', { contract: flags.contract || arg1, workspace: flags.workspace });
+    res = await runCliAction('providers.list', {
+      contract: flagStr(flags, 'contract') || arg1,
+      workspace: flagStr(flags, 'workspace'),
+    });
   } else if (cmd === 'providers' && sub === 'register') {
-    const descriptor =
-      typeof flags['json-input'] === 'string'
-        ? parseJsonFlag(flags['json-input'], 'json-input')
-        : (() => {
-            const file = typeof flags.file === 'string' ? flags.file : arg1;
-            if (!file) throw new Error('Missing --file <descriptor.json> or --json-input');
-            return JSON.parse(fs.readFileSync(path.resolve(file), 'utf8'));
-          })();
+    const jsonInput = flagStr(flags, 'json-input');
+    const descriptor: ProviderDescriptor = jsonInput
+      ? (parseJsonFlag(jsonInput, 'json-input') as ProviderDescriptor)
+      : (() => {
+          const file = flagStr(flags, 'file') || arg1;
+          if (!file) throw new Error('Missing --file <descriptor.json> or --json-input');
+          return JSON.parse(fs.readFileSync(path.resolve(file), 'utf8')) as ProviderDescriptor;
+        })();
     res = await runCliAction('providers.register', { descriptor });
   } else if (cmd === 'providers' && sub === 'unregister') {
-    res = await runCliAction('providers.unregister', { contract: arg1 || flags.contract, provider: arg2 || flags.provider });
+    res = await runCliAction('providers.unregister', {
+      contract: arg1 || flagStr(flags, 'contract'),
+      provider: arg2 || flagStr(flags, 'provider'),
+    });
   } else if (cmd === 'explain') {
     res = await runCliAction('explain', {
-      contract: sub || flags.contract || null,
-      contractRange: flags.range || flags['contract-range'] || null,
+      contract: sub || flagStr(flags, 'contract') || null,
+      contractRange: flagStr(flags, 'range', 'contract-range') || null,
       includePrerelease: Boolean(flags['include-prerelease']),
-      cardinality: flags.cardinality || 'singleton',
-      workspace: flags.workspace,
+      cardinality: flagStr(flags, 'cardinality') || 'singleton',
+      workspace: flagStr(flags, 'workspace'),
     });
   } else if (cmd === 'bind') {
     res = await runCliAction('bind', {
-      contract: sub || flags.contract,
-      provider: arg1 || flags.provider || null,
-      contractRange: flags.range ?? flags['contract-range'] ?? null,
-      order: typeof flags.order === 'string' ? flags.order.split(',').map((s) => s.trim()).filter(Boolean) : null,
-      disabled: typeof flags.disabled === 'string' ? flags.disabled.split(',').map((s) => s.trim()).filter(Boolean) : null,
-      mode: flags.mode ?? null,
-      failMode: flags['fail-mode'] ?? null,
-      scope: flags.scope || 'user',
-      workspace: flags.workspace,
+      contract: sub || flagStr(flags, 'contract'),
+      provider: arg1 || flagStr(flags, 'provider') || null,
+      contractRange: flagStr(flags, 'range', 'contract-range') ?? null,
+      order: flagCsv(flags, 'order'),
+      disabled: flagCsv(flags, 'disabled'),
+      mode: flagStr(flags, 'mode') ?? null,
+      failMode: flagStr(flags, 'fail-mode') ?? null,
+      scope: flagStr(flags, 'scope') || 'user',
+      workspace: flagStr(flags, 'workspace'),
     });
   } else if (cmd === 'invoke') {
+    const paramsRaw = flagStr(flags, 'params');
+    const mockRaw = flagStr(flags, 'mock-json');
     res = await runCliAction('invoke', {
-      contract: sub || flags.contract,
-      op: arg1 || flags.op,
-      provider: flags.provider || 'auto',
-      params: typeof flags.params === 'string' ? parseJsonFlag(flags.params, 'params') : {},
-      mockResult: typeof flags['mock-json'] === 'string' ? parseJsonFlag(flags['mock-json'], 'mock-json') : undefined,
-      cardinality: flags.cardinality || null,
-      contractRange: flags.range || flags['contract-range'] || null,
-      policy: flags.policy || null,
-      failMode: flags['fail-mode'] || null,
+      contract: sub || flagStr(flags, 'contract'),
+      op: arg1 || flagStr(flags, 'op'),
+      provider: flagStr(flags, 'provider') || 'auto',
+      params: paramsRaw ? (parseJsonFlag(paramsRaw, 'params') as Record<string, unknown>) : {},
+      mockResult: mockRaw ? parseJsonFlag(mockRaw, 'mock-json') : undefined,
+      cardinality: flagStr(flags, 'cardinality') || null,
+      contractRange: flagStr(flags, 'range', 'contract-range') || null,
+      policy: flagStr(flags, 'policy') || null,
+      failMode: flagStr(flags, 'fail-mode') || null,
       validateOutput: !flags['no-validate-output'],
-      workspace: flags.workspace,
+      workspace: flagStr(flags, 'workspace'),
     });
   } else if (cmd === 'compare') {
+    const paramsRaw = flagStr(flags, 'params');
+    const mockRaw = flagStr(flags, 'mock-json');
     res = await runCliAction('compare', {
-      contract: sub || flags.contract,
-      op: arg1 || flags.op,
-      providers:
-        typeof flags.providers === 'string'
-          ? flags.providers
-              .split(',')
-              .map((s) => s.trim())
-              .filter(Boolean)
-          : null,
-      params: typeof flags.params === 'string' ? parseJsonFlag(flags.params, 'params') : {},
-      mockResult: typeof flags['mock-json'] === 'string' ? parseJsonFlag(flags['mock-json'], 'mock-json') : undefined,
-      contractRange: flags.range || flags['contract-range'] || null,
+      contract: sub || flagStr(flags, 'contract'),
+      op: arg1 || flagStr(flags, 'op'),
+      providers: flagCsv(flags, 'providers'),
+      params: paramsRaw ? (parseJsonFlag(paramsRaw, 'params') as Record<string, unknown>) : {},
+      mockResult: mockRaw ? parseJsonFlag(mockRaw, 'mock-json') : undefined,
+      contractRange: flagStr(flags, 'range', 'contract-range') || null,
       validateOutput: !flags['no-validate-output'],
-      workspace: flags.workspace,
+      workspace: flagStr(flags, 'workspace'),
     });
   } else if (cmd === 'verify') {
     res = await runCliAction('verify', {
-      contract: sub || flags.contract,
-      provider: arg1 || flags.provider || null,
-      contractVersion: flags['contract-version'] || flags.version || null,
-      descriptorPath: flags.descriptor || null,
-      workspace: flags.workspace,
+      contract: sub || flagStr(flags, 'contract'),
+      provider: arg1 || flagStr(flags, 'provider') || null,
+      contractVersion: flagStr(flags, 'contract-version', 'version') || null,
+      descriptorPath: flagStr(flags, 'descriptor') || null,
+      workspace: flagStr(flags, 'workspace'),
     });
   } else if (cmd === 'events' && sub === 'test') {
+    const dataRaw = flagStr(flags, 'data');
     res = await runCliAction('events.test', {
-      contract: arg1 || flags.contract,
-      type: flags.type,
-      subject: flags.subject,
-      data: typeof flags.data === 'string' ? parseJsonFlag(flags.data, 'data') : undefined,
+      contract: arg1 || flagStr(flags, 'contract'),
+      type: flagStr(flags, 'type'),
+      subject: flagStr(flags, 'subject'),
+      data: dataRaw ? (parseJsonFlag(dataRaw, 'data') as Record<string, unknown>) : undefined,
     });
   } else if (cmd === 'config' && (sub === 'get' || !sub)) {
     res = await runCliAction('config.get', {});
   } else if (cmd === 'config' && sub === 'catalog-add') {
+    const priorityRaw = flagStr(flags, 'priority');
     res = await runCliAction('config.catalogAdd', {
-      id: flags.id || arg1,
-      source: flags.source || arg2,
-      priority: flags.priority ? Number(flags.priority) : 200,
-      domains: typeof flags.domains === 'string' ? flags.domains.split(',').map((s) => s.trim()).filter(Boolean) : [],
-      authTokenEnv: flags['auth-token-env'] || null,
+      id: flagStr(flags, 'id') || arg1,
+      source: flagStr(flags, 'source') || arg2,
+      priority: priorityRaw ? Number(priorityRaw) : 200,
+      domains: flagCsv(flags, 'domains') ?? [],
+      authTokenEnv: flagStr(flags, 'auth-token-env') || null,
       verifyIntegrity: !flags['no-verify-integrity'],
     });
   } else if (cmd === 'config' && sub === 'catalog-remove') {
-    res = await runCliAction('config.catalogRemove', { id: arg1 || flags.id });
+    res = await runCliAction('config.catalogRemove', { id: arg1 || flagStr(flags, 'id') });
   } else if (cmd === 'config' && sub === 'mode') {
-    res = await runCliAction('config.mode', { mode: arg1 || flags.mode });
+    res = await runCliAction('config.mode', { mode: arg1 || flagStr(flags, 'mode') });
   } else if (cmd === 'config' && sub === 'cache-clear') {
     res = await runCliAction('config.cacheClear', {});
   } else if (cmd === 'doctor') {
@@ -361,7 +397,7 @@ async function main(): Promise<void> {
   }
 
   process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
-  if (res && res.ok === false) process.exitCode = 1;
+  if (res && 'ok' in res && res.ok === false) process.exitCode = 1;
 }
 
 main().catch((err) => {

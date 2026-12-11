@@ -1,7 +1,7 @@
 // Generic Typed Consumer Port Base Classes (`abstract class SpiContractPort<TContract>`).
 // Subclass SingletonPort<T>, CollectionPort<T>, or PipelinePort<T> to create strongly typed,
 // constructor-injectable domain ports with zero concrete provider coupling.
-import type { SpiContainer } from './container.mts';
+import type { SpiContractInvoker } from './container.mts';
 import type {
   Cardinality,
   CollectionInvocationResult,
@@ -21,6 +21,12 @@ export interface ContractPortOptions {
   readonly failMode?: FailMode;
 }
 
+export interface FallbackInfo {
+  readonly reason: string;
+  readonly error?: SpiError;
+  readonly failedProvider?: string;
+}
+
 export abstract class SpiContractPort<TContract extends SpiContractDef> {
   readonly contract: TContract['id'];
   abstract readonly cardinality: Cardinality;
@@ -28,9 +34,9 @@ export abstract class SpiContractPort<TContract extends SpiContractDef> {
   readonly requiredFeatures: readonly string[];
   readonly includePrerelease: boolean;
   readonly failMode: FailMode;
-  protected readonly container: SpiContainer<any>;
+  protected readonly container: SpiContractInvoker;
 
-  constructor(contract: TContract['id'], container: SpiContainer<any>, options: ContractPortOptions = {}) {
+  constructor(contract: TContract['id'], container: SpiContractInvoker, options: ContractPortOptions = {}) {
     this.contract = contract;
     this.container = container;
     this.contractRange = options.contractRange ?? null;
@@ -54,8 +60,12 @@ export type FallbackFn<TContract extends SpiContractDef> = <
 >(
   op: TOp,
   params: TContract['operations'][TOp]['params'],
-  info: { reason: string; error?: SpiError; failedProvider?: string },
+  info: FallbackInfo,
 ) => Promise<TContract['operations'][TOp]['result']> | TContract['operations'][TOp]['result'];
+
+export interface SingletonPortOptions<TContract extends SpiContractDef> extends ContractPortOptions {
+  readonly fallback?: FallbackFn<TContract>;
+}
 
 export class SingletonPort<TContract extends SpiContractDef> extends SpiContractPort<TContract> {
   override readonly cardinality = 'singleton' as const;
@@ -63,8 +73,8 @@ export class SingletonPort<TContract extends SpiContractDef> extends SpiContract
 
   constructor(
     contract: TContract['id'],
-    container: SpiContainer<any>,
-    options: ContractPortOptions & { fallback?: FallbackFn<TContract> } = {},
+    container: SpiContractInvoker,
+    options: SingletonPortOptions<TContract> = {},
   ) {
     super(contract, container, options);
     this.fallbackFn = options.fallback;
@@ -79,15 +89,20 @@ export class SingletonPort<TContract extends SpiContractDef> extends SpiContract
     op: TOp,
     params: TContract['operations'][TOp]['params'],
   ): Promise<SingletonInvocationResult<TContract['operations'][TOp]['result']>> {
-    return this.container.invokeSingleton(this.contract, op, params as Record<string, unknown>, {
-      contractRange: this.contractRange,
-      requiredFeatures: this.requiredFeatures,
-      includePrerelease: this.includePrerelease,
-      failMode: this.failMode,
-      fallback: this.fallbackFn
-        ? (fbOp, fbParams, info) => this.fallbackFn!(fbOp as TOp, fbParams as TContract['operations'][TOp]['params'], info)
-        : undefined,
-    }) as Promise<SingletonInvocationResult<TContract['operations'][TOp]['result']>>;
+    return this.container.invokeSingleton<TContract['operations'][TOp]['result']>(
+      this.contract,
+      op,
+      params as Record<string, unknown>,
+      {
+        contractRange: this.contractRange,
+        requiredFeatures: this.requiredFeatures,
+        includePrerelease: this.includePrerelease,
+        failMode: this.failMode,
+        fallback: this.fallbackFn
+          ? (fbOp, fbParams, info) => this.fallbackFn!(fbOp as TOp, fbParams as TContract['operations'][TOp]['params'], info)
+          : undefined,
+      },
+    );
   }
 }
 
@@ -98,12 +113,22 @@ export class CollectionPort<TContract extends SpiContractDef> extends SpiContrac
     op: TOp,
     params: TContract['operations'][TOp]['params'],
   ): Promise<CollectionInvocationResult<TContract['operations'][TOp]['result']>> {
-    return this.container.invokeCollection(this.contract, op, params as Record<string, unknown>, {
-      contractRange: this.contractRange,
-      requiredFeatures: this.requiredFeatures,
-      includePrerelease: this.includePrerelease,
-    }) as Promise<CollectionInvocationResult<TContract['operations'][TOp]['result']>>;
+    return this.container.invokeCollection<TContract['operations'][TOp]['result']>(
+      this.contract,
+      op,
+      params as Record<string, unknown>,
+      {
+        contractRange: this.contractRange,
+        requiredFeatures: this.requiredFeatures,
+        includePrerelease: this.includePrerelease,
+      },
+    );
   }
+}
+
+export interface PipelinePortOptions<TContract extends SpiContractDef> extends ContractPortOptions {
+  readonly policy?: PipelinePolicy;
+  readonly fallback?: FallbackFn<TContract>;
 }
 
 export class PipelinePort<TContract extends SpiContractDef> extends SpiContractPort<TContract> {
@@ -113,8 +138,8 @@ export class PipelinePort<TContract extends SpiContractDef> extends SpiContractP
 
   constructor(
     contract: TContract['id'],
-    container: SpiContainer<any>,
-    options: ContractPortOptions & { policy?: PipelinePolicy; fallback?: FallbackFn<TContract> } = {},
+    container: SpiContractInvoker,
+    options: PipelinePortOptions<TContract> = {},
   ) {
     super(contract, container, { failMode: 'fail-closed', ...options });
     this.policy = options.policy ?? 'fail-fast-deny';
@@ -130,15 +155,20 @@ export class PipelinePort<TContract extends SpiContractDef> extends SpiContractP
     op: TOp,
     params: TContract['operations'][TOp]['params'],
   ): Promise<PipelineInvocationResult<TContract['operations'][TOp]['result']>> {
-    return this.container.invokePipeline(this.contract, op, params as Record<string, unknown>, {
-      policy: this.policy,
-      failMode: this.failMode,
-      contractRange: this.contractRange,
-      requiredFeatures: this.requiredFeatures,
-      includePrerelease: this.includePrerelease,
-      fallback: this.fallbackFn
-        ? (fbOp, fbParams, info) => this.fallbackFn!(fbOp as TOp, fbParams as TContract['operations'][TOp]['params'], info)
-        : undefined,
-    }) as Promise<PipelineInvocationResult<TContract['operations'][TOp]['result']>>;
+    return this.container.invokePipeline<TContract['operations'][TOp]['result']>(
+      this.contract,
+      op,
+      params as Record<string, unknown>,
+      {
+        policy: this.policy,
+        failMode: this.failMode,
+        contractRange: this.contractRange,
+        requiredFeatures: this.requiredFeatures,
+        includePrerelease: this.includePrerelease,
+        fallback: this.fallbackFn
+          ? (fbOp, fbParams, info) => this.fallbackFn!(fbOp as TOp, fbParams as TContract['operations'][TOp]['params'], info)
+          : undefined,
+      },
+    );
   }
 }

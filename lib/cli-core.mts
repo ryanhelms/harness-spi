@@ -2,8 +2,17 @@
 // All MCP tools and resources strictly execute scripts/harness-spi.mts (MCP -> CLI -> Resolved Contract URI).
 import fs from 'node:fs';
 import path from 'node:path';
-import { createCatalogClient } from './catalog-client.mts';
-import { planPluginConstruction } from './construct.mts';
+import {
+  createCatalogClient,
+  type CatalogBaseObjectResult,
+  type CatalogDiscoverResult,
+  type CatalogIndexSectionResult,
+  type CatalogPatternResult,
+  type CatalogSchemaResult,
+  type CatalogSearchResult,
+  type CatalogTemplateResult,
+} from './catalog-client.mts';
+import { planPluginConstruction, type ConstructPlanResult } from './construct.mts';
 import {
   diffContracts,
   fetchRegistryFeed,
@@ -12,6 +21,12 @@ import {
   loadContractDir,
   publishContract,
   registerFederatedDomain,
+  type ContractDiffResult,
+  type ContractLintResult,
+  type FederateRegisterResult,
+  type InitContractResult,
+  type PublishContractResult,
+  type RegistryFeedResult,
 } from './contracts-lifecycle.mts';
 import {
   bindContract,
@@ -23,8 +38,16 @@ import {
   readWorkspaceBindings,
   registerProvider,
   unregisterProvider,
+  type BindContractResult,
+  type RegisterProviderResult,
+  type UnregisterProviderResult,
 } from './container.mts';
-import { createSpiEvent, dispatchContractEvent, listSubscriptions } from './events.mts';
+import {
+  createSpiEvent,
+  dispatchContractEvent,
+  listSubscriptions,
+  type EventDispatchResult,
+} from './events.mts';
 import {
   SPI_VERSION,
   checkDescriptorPermissions,
@@ -43,10 +66,34 @@ import {
   resolveProviderContractVersion,
   satisfiesSemver,
   semverEpoch,
+  type ParsedContractRef,
 } from './semver.mts';
-import { runTckVerification } from './tck.mts';
-import type { Cardinality, CatalogMode, ContractSpecification, FailMode, ProviderDescriptor, TckSuite } from './types.mts';
-import { fetchContractFromUri, installLocalContract, resolveContractUri } from './uri-resolver.mts';
+import { runTckVerification, type TckVerificationResult } from './tck.mts';
+import type {
+  Cardinality,
+  CatalogMode,
+  ContractSpecification,
+  ContractUriResolution,
+  ExplainReport,
+  FailMode,
+  HealthCheckResult,
+  PermissionCheckResult,
+  ProviderDescriptor,
+  SpiConfig,
+  SpiError,
+  SpiEventEnvelope,
+  TckSuite,
+  UserContractBinding,
+  WorkspaceContractBinding,
+} from './types.mts';
+import {
+  fetchContractFromUri,
+  installLocalContract,
+  resolveContractUri,
+  type FetchContractResult,
+  type FetchVersionsResult,
+  type InstallLocalContractResult,
+} from './uri-resolver.mts';
 import {
   validateBindingsFile,
   validateCapabilitiesManifest,
@@ -54,9 +101,536 @@ import {
   validatePluginRepo,
   validateProviderDescriptor,
   validateWireOrEventEnvelope,
+  type BindingsValidationResult,
+  type CapabilitiesValidationResult,
+  type ContractValidationResult,
+  type DescriptorValidationResult,
+  type EnvelopeValidationResult,
+  type PluginValidationResult,
 } from './validators.mts';
 
-export type CliActionArgs = Record<string, any>;
+// --- Named CLI Action Argument & Result Contracts ---
+
+export interface CliRunOptions {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly cwd?: string;
+}
+
+export interface WorkspaceScopedArgs {
+  readonly workspace?: string | null;
+  readonly workspaceRoot?: string | null;
+}
+
+export interface EmptyActionArgs extends WorkspaceScopedArgs {}
+
+export interface SearchActionArgs extends WorkspaceScopedArgs {
+  readonly q?: string;
+  readonly query?: string;
+  readonly kind?: string | null;
+  readonly cardinality?: string | null;
+  readonly transport?: string | null;
+  readonly lang?: string | null;
+  readonly feature?: string | null;
+  readonly tag?: string | null;
+  readonly maxTokens?: number | string | null;
+  readonly limit?: number | string | null;
+}
+
+export interface IdActionArgs extends WorkspaceScopedArgs {
+  readonly id?: string;
+}
+
+export interface BaseObjectGetArgs extends IdActionArgs {
+  readonly lang?: string | null;
+  readonly fields?: string | null;
+}
+
+export interface ContractTargetArgs extends WorkspaceScopedArgs {
+  readonly id?: string;
+  readonly contract?: string;
+  readonly uri?: string;
+  readonly version?: string | null;
+  readonly range?: string | null;
+}
+
+export interface ContractGetArgs extends ContractTargetArgs {
+  readonly fields?: string | null;
+}
+
+export interface ContractInitArgs extends WorkspaceScopedArgs {
+  readonly contract?: string;
+  readonly version?: string | null;
+  readonly name?: string | null;
+  readonly cardinality?: Cardinality | string;
+  readonly failMode?: FailMode | string | null;
+  readonly fail_mode?: FailMode | string | null;
+  readonly summary?: string;
+  readonly dir?: string;
+}
+
+export interface ContractLintArgs extends WorkspaceScopedArgs {
+  readonly contractObj?: ContractSpecification;
+  readonly tckObj?: TckSuite | null;
+  readonly path?: string;
+  readonly dir?: string;
+  readonly target?: string;
+  readonly version?: string | null;
+}
+
+export interface ContractValidateArgs extends WorkspaceScopedArgs {
+  readonly target?: string;
+  readonly path?: string;
+  readonly dir?: string;
+  readonly contract?: string;
+  readonly uri?: string;
+  readonly version?: string | null;
+}
+
+export interface ContractInstallLocalArgs extends WorkspaceScopedArgs {
+  readonly dir?: string;
+  readonly path?: string;
+  readonly scope?: 'user' | 'workspace' | string;
+}
+
+export interface ContractDiffArgs extends WorkspaceScopedArgs {
+  readonly oldPath?: string;
+  readonly newPath?: string;
+}
+
+export interface ContractPublishArgs extends WorkspaceScopedArgs {
+  readonly dir?: string;
+  readonly path?: string;
+  readonly registry?: string | null;
+  readonly tokenEnv?: string;
+  readonly token_env?: string;
+}
+
+export interface ValidateDescriptorArgs extends WorkspaceScopedArgs {
+  readonly descriptorObj?: ProviderDescriptor | null;
+  readonly file?: string;
+  readonly path?: string;
+  readonly checkContract?: boolean;
+}
+
+export interface ValidateCapabilitiesArgs extends WorkspaceScopedArgs {
+  readonly path?: string;
+  readonly dir?: string;
+  readonly file?: string;
+  readonly checkContracts?: boolean;
+}
+
+export interface ValidateEnvelopeArgs extends WorkspaceScopedArgs {
+  readonly envelopeObj?: Record<string, unknown> | null;
+  readonly file?: string;
+  readonly path?: string;
+  readonly kind?: 'auto' | 'request' | 'response' | 'event' | string;
+  readonly contract?: string | null;
+  readonly op?: string | null;
+}
+
+export interface ValidateBindingsArgs extends WorkspaceScopedArgs {
+  readonly file?: string | null;
+  readonly path?: string | null;
+  readonly scope?: 'auto' | 'user' | 'workspace' | string;
+}
+
+export interface ValidatePluginArgs extends WorkspaceScopedArgs {
+  readonly dir?: string;
+  readonly path?: string;
+  readonly runTck?: boolean;
+  readonly run_tck?: boolean;
+}
+
+export interface SemverCheckArgs extends WorkspaceScopedArgs {
+  readonly version?: string;
+  readonly range?: string | null;
+  readonly channel?: string | null;
+  readonly compareTo?: string | null;
+  readonly ref?: string | null;
+  readonly includePrerelease?: boolean;
+}
+
+export interface FederateRegisterArgs extends WorkspaceScopedArgs {
+  readonly wellKnownUrl?: string;
+  readonly url?: string;
+  readonly registry?: string | null;
+  readonly tokenEnv?: string;
+  readonly token_env?: string;
+}
+
+export interface FeedArgs extends WorkspaceScopedArgs {
+  readonly registry?: string | null;
+}
+
+export interface ConstructPlanArgs extends WorkspaceScopedArgs {
+  readonly contract?: string;
+  readonly version?: string | null;
+  readonly role?: string;
+  readonly pluginName?: string | null;
+  readonly plugin_name?: string | null;
+  readonly providerId?: string | null;
+  readonly provider_id?: string | null;
+  readonly lang?: string;
+  readonly transport?: string;
+  readonly features?: readonly string[] | null;
+}
+
+export interface ProvidersListArgs extends WorkspaceScopedArgs {
+  readonly contract?: string | null;
+}
+
+export interface ProvidersRegisterArgs extends WorkspaceScopedArgs {
+  readonly descriptor?: ProviderDescriptor;
+}
+
+export interface ProvidersUnregisterArgs extends WorkspaceScopedArgs {
+  readonly contract?: string;
+  readonly provider?: string;
+}
+
+export interface ExplainArgs extends WorkspaceScopedArgs {
+  readonly contract?: string | null;
+  readonly contractRange?: string | null;
+  readonly contract_range?: string | null;
+  readonly range?: string | null;
+  readonly cardinality?: Cardinality | string;
+  readonly requiredFeatures?: readonly string[];
+  readonly includePrerelease?: boolean;
+  readonly include_prerelease?: boolean;
+}
+
+export interface BindArgs extends WorkspaceScopedArgs {
+  readonly contract?: string;
+  readonly provider?: string | null;
+  readonly contractRange?: string | null;
+  readonly contract_range?: string | null;
+  readonly range?: string | null;
+  readonly order?: readonly string[] | null;
+  readonly disabled?: readonly string[] | null;
+  readonly mode?: Cardinality | string | null;
+  readonly failMode?: FailMode | string | null;
+  readonly fail_mode?: FailMode | string | null;
+  readonly scope?: 'user' | 'workspace' | string;
+}
+
+export interface VerifyArgs extends WorkspaceScopedArgs {
+  readonly contract?: string;
+  readonly provider?: string | null;
+  readonly contractVersion?: string | null;
+  readonly contract_version?: string | null;
+  readonly descriptorPath?: string | null;
+  readonly descriptor_path?: string | null;
+}
+
+export interface InvokeArgs extends WorkspaceScopedArgs {
+  readonly contract?: string;
+  readonly op?: string;
+  readonly provider?: string | null;
+  readonly params?: Record<string, unknown>;
+  readonly mockResult?: unknown;
+  readonly cardinality?: Cardinality | string | null;
+  readonly contractRange?: string | null;
+  readonly contract_range?: string | null;
+  readonly range?: string | null;
+  readonly policy?: string | null;
+  readonly failMode?: FailMode | string | null;
+  readonly validateOutput?: boolean;
+  readonly validate_output?: boolean;
+}
+
+export interface CompareArgs extends WorkspaceScopedArgs {
+  readonly contract?: string;
+  readonly op?: string;
+  readonly providers?: readonly string[] | null;
+  readonly params?: Record<string, unknown>;
+  readonly mockResult?: unknown;
+  readonly contractRange?: string | null;
+  readonly range?: string | null;
+  readonly validateOutput?: boolean;
+}
+
+export interface EventsTestArgs extends WorkspaceScopedArgs {
+  readonly contract?: string;
+  readonly type?: string;
+  readonly subject?: string | null;
+  readonly data?: Record<string, unknown>;
+}
+
+export interface ConfigCatalogAddArgs extends WorkspaceScopedArgs {
+  readonly id?: string;
+  readonly source?: string;
+  readonly priority?: number;
+  readonly domains?: readonly string[];
+  readonly authTokenEnv?: string | null;
+  readonly verifyIntegrity?: boolean;
+}
+
+export interface ConfigCatalogRemoveArgs extends WorkspaceScopedArgs {
+  readonly id?: string;
+}
+
+export interface ConfigModeArgs extends WorkspaceScopedArgs {
+  readonly mode?: CatalogMode | string;
+}
+
+export interface DoctorArgs extends WorkspaceScopedArgs {
+  readonly prune?: boolean;
+}
+
+// --- Computed Action Result Interfaces ---
+
+export interface OutputValueDiff {
+  readonly identical: boolean;
+  readonly added: string[];
+  readonly removed: string[];
+  readonly changed: string[];
+  readonly matching: string[];
+}
+
+export interface SemverCompareSummary {
+  readonly other: string;
+  readonly result: number | null;
+}
+
+export interface SemverCheckResult {
+  readonly ok: boolean;
+  readonly version: string;
+  readonly validVersion: boolean;
+  readonly epoch: string | null;
+  readonly range: string | null;
+  readonly validRange: boolean | null;
+  readonly satisfies: boolean | null;
+  readonly channel: string | null;
+  readonly channelMatch: boolean | null;
+  readonly compareTo: SemverCompareSummary | null;
+  readonly parsedRef: ParsedContractRef | null;
+}
+
+export interface ProviderListItem {
+  readonly contract: string;
+  readonly contractVersion: string | null;
+  readonly id: string;
+  readonly name?: string;
+  readonly version?: string;
+  readonly transport: string;
+  readonly priority?: number;
+  readonly stage?: string;
+  readonly enabled?: boolean;
+  readonly features: readonly string[];
+  readonly health: HealthCheckResult;
+  readonly permissions: PermissionCheckResult;
+  readonly file: string;
+}
+
+export interface ProvidersListBindings {
+  readonly user: Record<string, UserContractBinding>;
+  readonly workspace: Record<string, WorkspaceContractBinding>;
+}
+
+export interface ProvidersListResult {
+  readonly ok: true;
+  readonly spiHome: string;
+  readonly contracts: string[];
+  readonly count: number;
+  readonly providers: ProviderListItem[];
+  readonly bindings: ProvidersListBindings;
+}
+
+export interface ExplainAllResult {
+  readonly ok: true;
+  readonly spiHome: string;
+  readonly workspaceRoot: string;
+  readonly traces: ExplainReport[];
+}
+
+export type ExplainActionResult = ExplainReport | ExplainAllResult;
+
+export interface ValidationSectionOutcome {
+  readonly ok: boolean;
+  readonly errors: string[];
+  readonly warnings: string[];
+}
+
+export interface InvokeValidationSummary {
+  readonly checked: boolean;
+  readonly input: ValidationSectionOutcome | null;
+  readonly output: ValidationSectionOutcome | null;
+}
+
+export interface InvokeActionResult<TOutput = unknown> {
+  readonly ok: boolean;
+  readonly contract: string;
+  readonly resolvedContractUri?: string | null;
+  readonly cardinality?: Cardinality;
+  readonly op: string;
+  readonly params?: Record<string, unknown>;
+  readonly requestedProvider?: string;
+  readonly provider: string | null;
+  readonly contractVersion?: string | null;
+  readonly transport?: string | null;
+  readonly tier?: string;
+  readonly durationMs?: number;
+  readonly output?: TOutput;
+  readonly error?: SpiError | null;
+  readonly validation?: InvokeValidationSummary;
+  readonly raw?: Record<string, unknown>;
+}
+
+export interface CompareProviderRun<TOutput = unknown> {
+  readonly provider: string;
+  readonly ok: boolean;
+  readonly contractVersion: string | null;
+  readonly transport: string | null;
+  readonly tier: string | null;
+  readonly durationMs: number;
+  readonly output: TOutput;
+  readonly error: SpiError | null;
+  readonly schemaValid: boolean | null;
+  readonly schemaErrors: string[];
+  readonly diffFromBaseline: OutputValueDiff;
+}
+
+export interface CompareSummary {
+  readonly total: number;
+  readonly succeeded: number;
+  readonly failed: number;
+  readonly identicalOutputs: boolean;
+  readonly allSchemaValid: boolean;
+  readonly fastestProvider: string | null;
+  readonly fastestMs: number | null;
+}
+
+export interface CompareActionResult<TOutput = unknown> {
+  readonly ok: boolean;
+  readonly contract: string;
+  readonly resolvedContractUri?: string | null;
+  readonly op: string;
+  readonly params: Record<string, unknown>;
+  readonly baselineProvider?: string | null;
+  readonly runs: CompareProviderRun<TOutput>[];
+  readonly summary: CompareSummary;
+  readonly error?: string;
+}
+
+export interface EventsTestResult extends EventDispatchResult {
+  readonly contract: string;
+  readonly subscriptionCount: number;
+  readonly event: SpiEventEnvelope;
+}
+
+export interface ConfigGetResult {
+  readonly ok: true;
+  readonly file: string;
+  readonly spiHome: string;
+  readonly config: SpiConfig;
+}
+
+export interface ConfigCatalogAddResult {
+  readonly ok: true;
+  readonly file: string;
+  readonly config: SpiConfig;
+}
+
+export interface ConfigCatalogRemoveResult {
+  readonly ok: true;
+  readonly removed: number;
+  readonly file: string;
+  readonly config: SpiConfig;
+}
+
+export interface ConfigModeResult {
+  readonly ok: true;
+  readonly file: string;
+  readonly catalogMode: CatalogMode;
+}
+
+export interface ConfigCacheClearResult {
+  readonly ok: true;
+  readonly cleared: boolean;
+  readonly cacheDir: string;
+}
+
+export interface DoctorIssue {
+  readonly severity: 'error' | 'warn';
+  readonly kind: 'permissions' | 'stale-provider';
+  readonly contract: string;
+  readonly id: string;
+  readonly file: string;
+  readonly detail?: string;
+}
+
+export interface DoctorSocketInfo {
+  readonly file: string;
+  readonly permissions: PermissionCheckResult;
+}
+
+export interface DoctorResult {
+  readonly ok: boolean;
+  readonly spiHome: string;
+  readonly providersChecked: number;
+  readonly sockets: DoctorSocketInfo[];
+  readonly cachedCatalogs: string[];
+  readonly issues: DoctorIssue[];
+  readonly pruned: string[];
+}
+
+// --- Strongly-Typed Generic Action Map ---
+
+export interface CliActionSpec<TArgs extends object, TResult> {
+  readonly args: TArgs;
+  readonly result: TResult;
+}
+
+export interface CliActionMap {
+  'catalog.discover': CliActionSpec<EmptyActionArgs, CatalogDiscoverResult>;
+  search: CliActionSpec<SearchActionArgs, CatalogSearchResult>;
+  'schemas.list': CliActionSpec<EmptyActionArgs, CatalogIndexSectionResult>;
+  'schemas.get': CliActionSpec<IdActionArgs, CatalogSchemaResult>;
+  'patterns.list': CliActionSpec<EmptyActionArgs, CatalogIndexSectionResult>;
+  'patterns.get': CliActionSpec<IdActionArgs, CatalogPatternResult>;
+  'templates.list': CliActionSpec<EmptyActionArgs, CatalogIndexSectionResult>;
+  'templates.get': CliActionSpec<IdActionArgs, CatalogTemplateResult>;
+  'baseObjects.list': CliActionSpec<EmptyActionArgs, CatalogIndexSectionResult>;
+  'baseObjects.get': CliActionSpec<BaseObjectGetArgs, CatalogBaseObjectResult>;
+  'contract.resolve': CliActionSpec<ContractTargetArgs, ContractUriResolution>;
+  'contract.get': CliActionSpec<ContractGetArgs, FetchContractResult>;
+  'contract.versions': CliActionSpec<ContractTargetArgs, FetchVersionsResult>;
+  'contract.init': CliActionSpec<ContractInitArgs, InitContractResult>;
+  'contract.lint': CliActionSpec<ContractLintArgs, ContractLintResult | ContractValidationResult>;
+  'contract.validate': CliActionSpec<ContractValidateArgs, ContractValidationResult>;
+  'contract.installLocal': CliActionSpec<ContractInstallLocalArgs, InstallLocalContractResult>;
+  'contract.diff': CliActionSpec<ContractDiffArgs, ContractDiffResult>;
+  'contract.publish': CliActionSpec<ContractPublishArgs, PublishContractResult>;
+  'validate.descriptor': CliActionSpec<ValidateDescriptorArgs, DescriptorValidationResult>;
+  'validate.capabilities': CliActionSpec<ValidateCapabilitiesArgs, CapabilitiesValidationResult>;
+  'validate.envelope': CliActionSpec<ValidateEnvelopeArgs, EnvelopeValidationResult>;
+  'validate.bindings': CliActionSpec<ValidateBindingsArgs, BindingsValidationResult>;
+  'validate.plugin': CliActionSpec<ValidatePluginArgs, PluginValidationResult>;
+  'semver.check': CliActionSpec<SemverCheckArgs, SemverCheckResult>;
+  'federate.register': CliActionSpec<FederateRegisterArgs, FederateRegisterResult>;
+  feed: CliActionSpec<FeedArgs, RegistryFeedResult>;
+  'construct.plan': CliActionSpec<ConstructPlanArgs, ConstructPlanResult>;
+  'providers.list': CliActionSpec<ProvidersListArgs, ProvidersListResult>;
+  'providers.register': CliActionSpec<ProvidersRegisterArgs, RegisterProviderResult>;
+  'providers.unregister': CliActionSpec<ProvidersUnregisterArgs, UnregisterProviderResult>;
+  explain: CliActionSpec<ExplainArgs, ExplainActionResult>;
+  bind: CliActionSpec<BindArgs, BindContractResult>;
+  verify: CliActionSpec<VerifyArgs, TckVerificationResult>;
+  invoke: CliActionSpec<InvokeArgs, InvokeActionResult>;
+  compare: CliActionSpec<CompareArgs, CompareActionResult>;
+  'events.test': CliActionSpec<EventsTestArgs, EventsTestResult>;
+  'config.get': CliActionSpec<EmptyActionArgs, ConfigGetResult>;
+  'config.catalogAdd': CliActionSpec<ConfigCatalogAddArgs, ConfigCatalogAddResult>;
+  'config.catalogRemove': CliActionSpec<ConfigCatalogRemoveArgs, ConfigCatalogRemoveResult>;
+  'config.mode': CliActionSpec<ConfigModeArgs, ConfigModeResult>;
+  'config.cacheClear': CliActionSpec<EmptyActionArgs, ConfigCacheClearResult>;
+  doctor: CliActionSpec<DoctorArgs, DoctorResult>;
+}
+
+export type CliActionName = keyof CliActionMap;
+export type CliActionArgs<TAction extends CliActionName = CliActionName> = CliActionMap[TAction]['args'];
+export type CliActionResult<TAction extends CliActionName = CliActionName> = CliActionMap[TAction]['result'];
+export type CliActionResultUnion = CliActionMap[CliActionName]['result'];
 
 function canonicalizeForDiff(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalizeForDiff);
@@ -74,10 +648,7 @@ function canonicalString(value: unknown): string {
   return JSON.stringify(canonicalizeForDiff(value));
 }
 
-function diffOutputValues(
-  baseline: unknown,
-  candidate: unknown,
-): { readonly identical: boolean; readonly added: string[]; readonly removed: string[]; readonly changed: string[]; readonly matching: string[] } {
+function diffOutputValues(baseline: unknown, candidate: unknown): OutputValueDiff {
   const identical = canonicalString(baseline) === canonicalString(candidate);
   if (
     !baseline ||
@@ -107,12 +678,22 @@ function diffOutputValues(
   return { identical, added, removed, changed, matching };
 }
 
+export async function runCliAction<TAction extends CliActionName>(
+  action: TAction,
+  args?: CliActionArgs<TAction>,
+  opts?: CliRunOptions,
+): Promise<CliActionResult<TAction>>;
 export async function runCliAction(
   action: string,
-  args: CliActionArgs = {},
-  { env = process.env, cwd = process.cwd() }: { readonly env?: NodeJS.ProcessEnv; readonly cwd?: string } = {},
-): Promise<any> {
-  const workspaceRoot: string = args.workspace || args.workspaceRoot || cwd;
+  args?: Record<string, unknown>,
+  opts?: CliRunOptions,
+): Promise<CliActionResultUnion>;
+export async function runCliAction(
+  action: string,
+  rawArgs: WorkspaceScopedArgs & Record<string, unknown> = {},
+  { env = process.env, cwd = process.cwd() }: CliRunOptions = {},
+): Promise<CliActionResultUnion> {
+  const workspaceRoot: string = rawArgs.workspace || rawArgs.workspaceRoot || cwd;
 
   switch (action) {
     case 'catalog.discover': {
@@ -121,6 +702,7 @@ export async function runCliAction(
     }
 
     case 'search': {
+      const args = rawArgs as SearchActionArgs;
       const client = createCatalogClient({ env });
       return client.searchFramework({
         q: args.q || args.query || '',
@@ -141,6 +723,7 @@ export async function runCliAction(
     }
 
     case 'schemas.get': {
+      const args = rawArgs as IdActionArgs;
       if (!args.id) throw new Error('Missing schema id');
       const client = createCatalogClient({ env });
       return client.getSchema(args.id);
@@ -152,6 +735,7 @@ export async function runCliAction(
     }
 
     case 'patterns.get': {
+      const args = rawArgs as IdActionArgs;
       if (!args.id) throw new Error('Missing pattern id');
       const client = createCatalogClient({ env });
       return client.getPattern(args.id);
@@ -163,6 +747,7 @@ export async function runCliAction(
     }
 
     case 'templates.get': {
+      const args = rawArgs as IdActionArgs;
       if (!args.id) throw new Error('Missing template id');
       const client = createCatalogClient({ env });
       return client.getTemplate(args.id);
@@ -174,18 +759,21 @@ export async function runCliAction(
     }
 
     case 'baseObjects.get': {
+      const args = rawArgs as BaseObjectGetArgs;
       if (!args.id) throw new Error('Missing base object id');
       const client = createCatalogClient({ env });
       return client.getBaseObject(args.id, { lang: args.lang || null, fields: args.fields || null });
     }
 
     case 'contract.resolve': {
+      const args = rawArgs as ContractTargetArgs;
       const target = args.id || args.contract || args.uri;
       if (!target) throw new Error('Missing contract id or URI');
       return resolveContractUri(target, { version: args.version || null, range: args.range || null, env, cwd });
     }
 
     case 'contract.get': {
+      const args = rawArgs as ContractGetArgs;
       const target = args.id || args.contract || args.uri;
       if (!target) throw new Error('Missing contract id or URI');
       const client = createCatalogClient({ env });
@@ -198,6 +786,7 @@ export async function runCliAction(
     }
 
     case 'contract.versions': {
+      const args = rawArgs as ContractTargetArgs;
       const target = args.id || args.contract || args.uri;
       if (!target) throw new Error('Missing contract id or URI');
       const client = createCatalogClient({ env });
@@ -205,6 +794,7 @@ export async function runCliAction(
     }
 
     case 'contract.init': {
+      const args = rawArgs as ContractInitArgs;
       if (!args.contract) throw new Error('Missing contract id');
       return initContractScaffold({
         contractId: args.contract,
@@ -218,8 +808,9 @@ export async function runCliAction(
     }
 
     case 'contract.lint': {
+      const args = rawArgs as ContractLintArgs;
       if (args.contractObj) {
-        return lintContract({ contract: args.contractObj as ContractSpecification, tck: (args.tckObj as TckSuite) || null });
+        return lintContract({ contract: args.contractObj, tck: args.tckObj || null });
       }
       const target = args.path || args.dir || args.target;
       if (!target) throw new Error('Missing contract directory, file path, or URI');
@@ -231,12 +822,14 @@ export async function runCliAction(
     }
 
     case 'contract.validate': {
+      const args = rawArgs as ContractValidateArgs;
       const target = args.target || args.path || args.dir || args.contract || args.uri;
       if (!target) throw new Error('Missing contract id, path, or URI to validate');
       return validateContractArtifact(target, { version: args.version || null, env, cwd });
     }
 
     case 'contract.installLocal': {
+      const args = rawArgs as ContractInstallLocalArgs;
       const target = args.dir || args.path;
       if (!target) throw new Error('Missing contract directory or file path');
       return installLocalContract(path.resolve(cwd, target), {
@@ -247,6 +840,7 @@ export async function runCliAction(
     }
 
     case 'contract.diff': {
+      const args = rawArgs as ContractDiffArgs;
       if (!args.oldPath || !args.newPath) throw new Error('Both oldPath and newPath are required');
       const loadSide = async (ref: string): Promise<ContractSpecification | null> => {
         const abs = path.resolve(cwd, ref);
@@ -260,9 +854,11 @@ export async function runCliAction(
     }
 
     case 'contract.publish': {
-      if (!args.dir && !args.path) throw new Error('Missing contract directory path');
+      const args = rawArgs as ContractPublishArgs;
+      const target = args.dir || args.path;
+      if (!target) throw new Error('Missing contract directory path');
       return publishContract({
-        dir: path.resolve(cwd, args.dir || args.path),
+        dir: path.resolve(cwd, target),
         registryUrl: args.registry || null,
         tokenEnv: args.tokenEnv || args.token_env || 'HARNESS_SPI_TOKEN',
         env,
@@ -270,6 +866,7 @@ export async function runCliAction(
     }
 
     case 'validate.descriptor': {
+      const args = rawArgs as ValidateDescriptorArgs;
       const target = args.descriptorObj || args.file || args.path;
       if (!target) throw new Error('Missing provider descriptor file path or JSON');
       return validateProviderDescriptor(target, {
@@ -280,6 +877,7 @@ export async function runCliAction(
     }
 
     case 'validate.capabilities': {
+      const args = rawArgs as ValidateCapabilitiesArgs;
       const target = args.path || args.dir || args.file || cwd;
       return validateCapabilitiesManifest(target, {
         checkContracts: args.checkContracts !== false,
@@ -289,6 +887,7 @@ export async function runCliAction(
     }
 
     case 'validate.envelope': {
+      const args = rawArgs as ValidateEnvelopeArgs;
       const target = args.envelopeObj || args.file || args.path;
       if (!target) throw new Error('Missing envelope file path or JSON');
       return validateWireOrEventEnvelope(target, {
@@ -301,14 +900,16 @@ export async function runCliAction(
     }
 
     case 'validate.bindings': {
+      const args = rawArgs as ValidateBindingsArgs;
       return validateBindingsFile(args.file || args.path || null, {
-        scope: args.scope || 'auto',
+        scope: (args.scope || 'auto') as 'auto' | 'user' | 'workspace',
         workspaceRoot,
         env,
       });
     }
 
     case 'validate.plugin': {
+      const args = rawArgs as ValidatePluginArgs;
       const target = args.dir || args.path || cwd;
       return validatePluginRepo(target, {
         runTck: Boolean(args.runTck || args.run_tck),
@@ -318,6 +919,7 @@ export async function runCliAction(
     }
 
     case 'semver.check': {
+      const args = rawArgs as SemverCheckArgs;
       const version = String(args.version || '').trim();
       const range = args.range ? String(args.range).trim() : null;
       const channel = args.channel ? String(args.channel).trim() : null;
@@ -346,9 +948,11 @@ export async function runCliAction(
     }
 
     case 'federate.register': {
-      if (!args.wellKnownUrl && !args.url) throw new Error('Missing wellKnownUrl');
+      const args = rawArgs as FederateRegisterArgs;
+      const wellKnownUrl = args.wellKnownUrl || args.url;
+      if (!wellKnownUrl) throw new Error('Missing wellKnownUrl');
       return registerFederatedDomain({
-        wellKnownUrl: args.wellKnownUrl || args.url,
+        wellKnownUrl,
         registryUrl: args.registry || null,
         tokenEnv: args.tokenEnv || args.token_env || 'HARNESS_SPI_TOKEN',
         env,
@@ -356,10 +960,12 @@ export async function runCliAction(
     }
 
     case 'feed': {
+      const args = rawArgs as FeedArgs;
       return fetchRegistryFeed({ registryUrl: args.registry || null, env });
     }
 
     case 'construct.plan': {
+      const args = rawArgs as ConstructPlanArgs;
       if (!args.contract) throw new Error('Missing contract id or URI');
       return planPluginConstruction({
         contractId: args.contract,
@@ -376,6 +982,7 @@ export async function runCliAction(
     }
 
     case 'providers.list': {
+      const args = rawArgs as ProvidersListArgs;
       const providers = listProviders(args.contract || null, { env });
       const contracts = listRegisteredContracts({ env });
       const userBindings = readUserBindings({ env });
@@ -408,17 +1015,19 @@ export async function runCliAction(
     }
 
     case 'providers.register': {
-      const desc = args.descriptor as ProviderDescriptor | undefined;
-      if (!desc) throw new Error('Missing provider descriptor');
-      return registerProvider(desc, { env });
+      const args = rawArgs as ProvidersRegisterArgs;
+      if (!args.descriptor) throw new Error('Missing provider descriptor');
+      return registerProvider(args.descriptor, { env });
     }
 
     case 'providers.unregister': {
+      const args = rawArgs as ProvidersUnregisterArgs;
       if (!args.contract || !args.provider) throw new Error('Missing contract or provider id');
       return unregisterProvider(args.contract, args.provider, { env });
     }
 
     case 'explain': {
+      const args = rawArgs as ExplainArgs;
       const container = createSpiContainer({ env, workspaceRoot });
       if (args.contract) {
         const ref = parseContractRef(args.contract);
@@ -437,6 +1046,7 @@ export async function runCliAction(
     }
 
     case 'bind': {
+      const args = rawArgs as BindArgs;
       if (!args.contract) throw new Error('Missing contract id');
       const ref = parseContractRef(args.contract);
       const channel = ref ? ref.contract : args.contract;
@@ -454,6 +1064,7 @@ export async function runCliAction(
     }
 
     case 'verify': {
+      const args = rawArgs as VerifyArgs;
       if (!args.contract) throw new Error('Missing contract id or URI');
       return runTckVerification({
         contractId: args.contract,
@@ -466,13 +1077,14 @@ export async function runCliAction(
     }
 
     case 'invoke': {
+      const args = rawArgs as InvokeArgs;
       if (!args.contract) throw new Error('Missing contract id or URI');
       if (!args.op) throw new Error('Missing operation name (op)');
       const rawContract = String(args.contract).trim();
       const op = String(args.op).trim();
       const params: Record<string, unknown> =
         args.params && typeof args.params === 'object' && !Array.isArray(args.params)
-          ? (args.params as Record<string, unknown>)
+          ? args.params
           : {};
 
       const ref = parseContractRef(rawContract);
@@ -502,24 +1114,27 @@ export async function runCliAction(
       let resolvedTier: string = 'auto-priority';
       let output: unknown = null;
       let rawResult: Record<string, unknown> = {};
-      let errorObj: unknown = null;
+      let errorObj: SpiError | null = null;
 
       if (requestedProvider === 'mock' || requestedProvider === 'inline-mock') {
         if (!hasMock) {
-          return { ok: false, contract: channel, op, provider: requestedProvider, error: { code: 'INVALID_PARAMS', message: 'Missing mockResult payload for inline mock provider' } };
+          return {
+            ok: false,
+            contract: channel,
+            op,
+            provider: requestedProvider,
+            error: { code: 'INVALID_PARAMS', message: 'Missing mockResult payload for inline mock provider' },
+          };
         }
         const mockContainer = createSpiContainer({
           env,
           workspaceRoot,
-          caller: 'harness-spi-playground@0.6.0',
-          injected: {
-            [channel]: {
-              id: 'inline-mock',
-              contractVersion: contractSpec?.version || '1.0.0',
-              features: [op],
-              invoke: () => args.mockResult,
-            },
-          },
+          caller: 'harness-spi-playground@0.6.1',
+        }).inject(channel, {
+          id: 'inline-mock',
+          contractVersion: contractSpec?.version || '1.0.0',
+          features: [op],
+          invoke: () => args.mockResult,
         });
         const out = await mockContainer.invokeSingleton(channel, op, params);
         execOk = out.ok;
@@ -547,7 +1162,7 @@ export async function runCliAction(
             },
           };
         }
-        const container = createSpiContainer({ env, workspaceRoot, caller: 'harness-spi-playground@0.6.0' });
+        const container = createSpiContainer({ env, workspaceRoot, caller: 'harness-spi-playground@0.6.1' });
         const out = await container.invokeDescriptor(target, op, params);
         execOk = out.ok;
         resolvedProvider = target.id;
@@ -558,7 +1173,7 @@ export async function runCliAction(
         errorObj = out.error ?? null;
         rawResult = out as unknown as Record<string, unknown>;
       } else {
-        const container = createSpiContainer({ env, workspaceRoot, caller: 'harness-spi-playground@0.6.0' });
+        const container = createSpiContainer({ env, workspaceRoot, caller: 'harness-spi-playground@0.6.1' });
         if (cardinality === 'collection') {
           const out = await container.invokeCollection(channel, op, params, { contractRange });
           execOk = out.ok;
@@ -604,8 +1219,8 @@ export async function runCliAction(
       const durationMs = Date.now() - started;
 
       // Validate both input params and output payload against the authoritative Contract URI schemas!
-      let inputValidation: { ok: boolean; errors: string[]; warnings: string[] } | null = null;
-      let outputValidation: { ok: boolean; errors: string[]; warnings: string[] } | null = null;
+      let inputValidation: ValidationSectionOutcome | null = null;
+      let outputValidation: ValidationSectionOutcome | null = null;
       if (validateOutput && contractSpec) {
         const reqVal = await validateWireOrEventEnvelope(
           { spi: SPI_VERSION, id: 'playground-req', contract: channel, ...(resolvedVersion ? { contractVersion: resolvedVersion } : {}), op, params },
@@ -647,13 +1262,14 @@ export async function runCliAction(
     }
 
     case 'compare': {
+      const args = rawArgs as CompareArgs;
       if (!args.contract) throw new Error('Missing contract id or URI');
       if (!args.op) throw new Error('Missing operation name (op)');
       const rawContract = String(args.contract).trim();
       const op = String(args.op).trim();
       const params: Record<string, unknown> =
         args.params && typeof args.params === 'object' && !Array.isArray(args.params)
-          ? (args.params as Record<string, unknown>)
+          ? args.params
           : {};
       const ref = parseContractRef(rawContract);
       const channel = ref ? ref.contract : rawContract;
@@ -673,11 +1289,20 @@ export async function runCliAction(
           op,
           params,
           runs: [],
+          summary: {
+            total: 0,
+            succeeded: 0,
+            failed: 0,
+            identicalOutputs: false,
+            allSchemaValid: false,
+            fastestProvider: null,
+            fastestMs: null,
+          },
           error: `No registered providers found for "${channel}" to compare. Register providers or supply --mock-json.`,
         };
       }
 
-      const rawRuns = [];
+      const rawRuns: InvokeActionResult[] = [];
       for (const pid of targets) {
         const single = await runCliAction(
           'invoke',
@@ -697,13 +1322,13 @@ export async function runCliAction(
       }
 
       const baseline = rawRuns.find((r) => r.ok) || rawRuns[0];
-      const runs = rawRuns.map((r) => {
+      const runs: CompareProviderRun[] = rawRuns.map((r) => {
         const diff =
           baseline && r.ok && baseline.ok
             ? diffOutputValues(baseline.output, r.output)
             : { identical: false, added: [], removed: [], changed: [], matching: [] };
         return {
-          provider: r.provider || r.requestedProvider,
+          provider: r.provider || r.requestedProvider || 'unknown',
           ok: Boolean(r.ok),
           contractVersion: r.contractVersion ?? null,
           transport: r.transport ?? null,
@@ -743,12 +1368,13 @@ export async function runCliAction(
     }
 
     case 'events.test': {
+      const args = rawArgs as EventsTestArgs;
       if (!args.contract) throw new Error('Missing contract id');
       const subs = listSubscriptions(args.contract, { env });
       const ev = createSpiEvent({
         contract: args.contract,
         type: args.type || 'instruction.changed',
-        source: 'harness-spi-studio@0.6.0',
+        source: 'harness-spi-studio@0.6.1',
         subject: args.subject || null,
         data: args.data || { scope: 'global', harness: 'claude', synthetic: true },
       });
@@ -762,6 +1388,7 @@ export async function runCliAction(
     }
 
     case 'config.catalogAdd': {
+      const args = rawArgs as ConfigCatalogAddArgs;
       if (!args.id || !args.source) throw new Error('Both --id and --source are required');
       const cfg = readSpiConfig({ env });
       const next = (cfg.catalogs || []).filter((c) => c.id !== args.id);
@@ -774,28 +1401,31 @@ export async function runCliAction(
         ...(args.authTokenEnv ? { authTokenEnv: String(args.authTokenEnv) } : {}),
         verifyIntegrity: args.verifyIntegrity !== false,
       });
-      const payload = { ...cfg, spiVersion: SPI_VERSION, catalogs: next, updatedAt: new Date().toISOString() };
+      const payload: SpiConfig = { ...cfg, spiVersion: SPI_VERSION, catalogs: next, updatedAt: new Date().toISOString() };
       writeJsonAtomic(spiConfigPath(env), payload);
       return { ok: true, file: spiConfigPath(env), config: payload };
     }
 
     case 'config.catalogRemove': {
+      const args = rawArgs as ConfigCatalogRemoveArgs;
       if (!args.id) throw new Error('Missing catalog id');
       const cfg = readSpiConfig({ env });
       const prevLen = (cfg.catalogs || []).length;
       const next = (cfg.catalogs || []).filter((c) => c.id !== args.id);
-      const payload = { ...cfg, spiVersion: SPI_VERSION, catalogs: next, updatedAt: new Date().toISOString() };
+      const payload: SpiConfig = { ...cfg, spiVersion: SPI_VERSION, catalogs: next, updatedAt: new Date().toISOString() };
       writeJsonAtomic(spiConfigPath(env), payload);
       return { ok: true, removed: prevLen - next.length, file: spiConfigPath(env), config: payload };
     }
 
     case 'config.mode': {
+      const args = rawArgs as ConfigModeArgs;
       const valid: readonly CatalogMode[] = ['http-with-cache', 'http-only', 'local-only'];
-      if (!valid.includes(args.mode)) throw new Error(`Invalid catalogMode "${args.mode}" (valid: ${valid.join(', ')})`);
+      const mode = args.mode as CatalogMode;
+      if (!valid.includes(mode)) throw new Error(`Invalid catalogMode "${String(args.mode)}" (valid: ${valid.join(', ')})`);
       const cfg = readSpiConfig({ env });
-      const payload = { ...cfg, spiVersion: SPI_VERSION, catalogMode: args.mode as CatalogMode, updatedAt: new Date().toISOString() };
+      const payload: SpiConfig = { ...cfg, spiVersion: SPI_VERSION, catalogMode: mode, updatedAt: new Date().toISOString() };
       writeJsonAtomic(spiConfigPath(env), payload);
-      return { ok: true, file: spiConfigPath(env), catalogMode: args.mode };
+      return { ok: true, file: spiConfigPath(env), catalogMode: mode };
     }
 
     case 'config.cacheClear': {
@@ -806,9 +1436,10 @@ export async function runCliAction(
     }
 
     case 'doctor': {
+      const args = rawArgs as DoctorArgs;
       const home = resolveSpiHome(env);
       const providers = listProviders(null, { env });
-      const issues: Array<Record<string, unknown>> = [];
+      const issues: DoctorIssue[] = [];
       const pruned: string[] = [];
 
       for (const p of providers) {
@@ -843,7 +1474,7 @@ export async function runCliAction(
       }
 
       const runDir = spiRunDir(env);
-      const sockets: Array<{ file: string; permissions: ReturnType<typeof checkDescriptorPermissions> }> = [];
+      const sockets: DoctorSocketInfo[] = [];
       if (fs.existsSync(runDir)) {
         for (const ent of fs.readdirSync(runDir)) {
           if (ent.endsWith('.sock')) {

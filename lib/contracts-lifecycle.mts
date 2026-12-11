@@ -16,7 +16,7 @@ import {
   contractVersionMatchesChannel,
   parseSemver,
 } from './semver.mts';
-import type { Cardinality, ContractSpecification, FailMode, TckSuite } from './types.mts';
+import type { Cardinality, ContractNamespaceInfo, ContractSpecification, FailMode, TckSuite } from './types.mts';
 
 export { parseSemver, compareSemver };
 
@@ -57,6 +57,57 @@ export interface ContractDiffResult {
   readonly patch?: string[];
 }
 
+export interface InitContractResult {
+  readonly ok: true;
+  readonly contractId: string;
+  readonly namespace: ContractNamespaceInfo;
+  readonly outDir: string;
+  readonly files: readonly string[];
+  readonly contract: ContractSpecification;
+  readonly tck: TckSuite;
+}
+
+export interface LoadedContractDir {
+  readonly dir: string;
+  readonly contract: ContractSpecification | null;
+  readonly tck: TckSuite | null;
+}
+
+export interface PublishContractResult {
+  readonly ok: boolean;
+  readonly stage?: string;
+  readonly status?: number;
+  readonly registry?: string;
+  readonly error?: string;
+  readonly errors?: string[];
+  readonly warnings?: string[];
+  readonly [key: string]: unknown;
+}
+
+export interface FederateRegisterResult {
+  readonly ok?: boolean;
+  readonly status: number;
+  readonly registry: string;
+  readonly error?: string;
+  readonly [key: string]: unknown;
+}
+
+export interface RegistryFeedItem {
+  readonly contract: string;
+  readonly version: string;
+  readonly trust: string;
+  readonly summary?: string;
+  readonly [key: string]: unknown;
+}
+
+export interface RegistryFeedResult {
+  readonly ok?: boolean;
+  readonly source: string;
+  readonly registry?: string;
+  readonly items?: readonly RegistryFeedItem[];
+  readonly [key: string]: unknown;
+}
+
 export function initContractScaffold({
   contractId,
   version = null,
@@ -65,7 +116,7 @@ export function initContractScaffold({
   failMode = null,
   summary = '',
   dir = process.cwd(),
-}: InitContractOptions) {
+}: InitContractOptions): InitContractResult {
   const ns = classifyContractNamespace(contractId);
   const resolvedVersion: string = version ? String(version).trim() : (channelToDefaultVersion(contractId) ?? '1.0.0');
   if (!parseSemver(resolvedVersion)) {
@@ -184,11 +235,7 @@ export function initContractScaffold({
   return { ok: true as const, contractId, namespace: ns, outDir, files: [contractFile, tckFile, readmeFile], contract, tck };
 }
 
-export function loadContractDir(targetPath: string): {
-  readonly dir: string;
-  readonly contract: ContractSpecification | null;
-  readonly tck: TckSuite | null;
-} {
+export function loadContractDir(targetPath: string): LoadedContractDir {
   const abs = path.resolve(targetPath);
   if (fs.existsSync(abs) && fs.statSync(abs).isDirectory()) {
     const contract = readJsonSafe<ContractSpecification | null>(path.join(abs, 'contract.json'), null);
@@ -442,7 +489,7 @@ export async function publishContract({
   readonly token?: string | null;
   readonly tokenEnv?: string;
   readonly env?: NodeJS.ProcessEnv;
-}) {
+}): Promise<PublishContractResult> {
   const loaded = loadContractDir(dir);
   const lint = lintContract(loaded);
   if (!lint.ok || !loaded.contract) {
@@ -470,7 +517,7 @@ export async function publishContract({
     signal: AbortSignal.timeout(10_000),
   });
   const data = (await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }))) as Record<string, unknown>;
-  return { ...data, status: resp.status, registry: base };
+  return { ok: resp.ok && data.ok !== false, ...data, status: resp.status, registry: base };
 }
 
 export async function registerFederatedDomain({
@@ -485,7 +532,7 @@ export async function registerFederatedDomain({
   readonly token?: string | null;
   readonly tokenEnv?: string;
   readonly env?: NodeJS.ProcessEnv;
-}) {
+}): Promise<FederateRegisterResult> {
   if (!wellKnownUrl) throw new Error('wellKnownUrl is required (e.g. https://acme.com/.well-known/harness-spi.json)');
   const base = resolveRegistryBase(registryUrl, env);
   const bearer = token || (tokenEnv && env[tokenEnv] ? String(env[tokenEnv]).trim() : '');
@@ -505,7 +552,7 @@ export async function registerFederatedDomain({
 export async function fetchRegistryFeed({
   registryUrl = null,
   env = process.env,
-}: { readonly registryUrl?: string | null; readonly env?: NodeJS.ProcessEnv } = {}) {
+}: { readonly registryUrl?: string | null; readonly env?: NodeJS.ProcessEnv } = {}): Promise<RegistryFeedResult> {
   if (registryUrl || env.HARNESS_SPI_REGISTRY_URL || env.HARNESS_SPI_CATALOG_URL) {
     const base = resolveRegistryBase(registryUrl, env);
     try {

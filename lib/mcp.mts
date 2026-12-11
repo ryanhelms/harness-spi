@@ -28,20 +28,88 @@ const STUDIO_PANE_UI = {
 };
 const APP_ONLY_META = { ui: { visibility: ['app'] } };
 
+export type McpJsonObject = Record<string, unknown>;
+
+export interface CliInvokeOptions {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly cwd?: string;
+  readonly timeoutMs?: number;
+}
+
+export interface CliInvokeResult {
+  readonly ok?: boolean;
+  readonly error?: unknown;
+  readonly exitCode?: number | null;
+  readonly cliArgv?: readonly string[];
+  readonly [key: string]: unknown;
+}
+
 interface McpToolDef {
   readonly name: string;
   readonly title?: string;
   readonly description: string;
-  readonly _meta?: Record<string, unknown>;
-  readonly inputSchema: Record<string, unknown>;
-  readonly handler: (args: Record<string, any>) => Promise<Record<string, any>>;
+  readonly _meta?: McpJsonObject;
+  readonly inputSchema: McpJsonObject;
+  readonly handler: (args: McpJsonObject) => Promise<McpJsonObject>;
+}
+
+export interface JsonRpcError {
+  readonly code: number;
+  readonly message: string;
 }
 
 export interface JsonRpcRequest {
   readonly jsonrpc?: string;
   readonly id?: string | number | null;
   readonly method?: string;
-  readonly params?: Record<string, any>;
+  readonly params?: McpJsonObject;
+}
+
+export interface McpTextContent {
+  readonly type: 'text';
+  readonly text: string;
+}
+
+export interface McpResourceContent {
+  readonly uri: string;
+  readonly mimeType: string;
+  readonly text: string;
+  readonly _meta?: McpJsonObject;
+}
+
+export interface McpRpcResultPayload {
+  readonly content?: readonly McpTextContent[];
+  readonly structuredContent?: McpJsonObject;
+  readonly isError?: boolean;
+  readonly contents?: readonly McpResourceContent[];
+  readonly [key: string]: unknown;
+}
+
+export interface JsonRpcResponse<TResult = McpRpcResultPayload> {
+  readonly jsonrpc: '2.0';
+  readonly id: string | number | null;
+  readonly result?: TResult;
+  readonly error?: JsonRpcError;
+}
+
+export interface HandleRpcOptions {
+  readonly defaultCwd?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}
+
+function strArg(args: McpJsonObject, key: string): string {
+  const v = args[key];
+  return typeof v === 'string' ? v : String(v ?? '');
+}
+
+function optStrArg(args: McpJsonObject, key: string): string | undefined {
+  const v = args[key];
+  return typeof v === 'string' && v.length > 0 ? v : undefined;
+}
+
+function strArrayArg(args: McpJsonObject, key: string): string[] | undefined {
+  const v = args[key];
+  return Array.isArray(v) ? v.map((item) => String(item)) : undefined;
 }
 
 function loadStudioHtml(env: NodeJS.ProcessEnv = process.env): string {
@@ -65,13 +133,13 @@ function pushFlag(argv: string[], name: string, value: unknown): void {
 // Strict CLI subprocess executor backing 100% of MCP operations.
 export function invokeCli(
   argv: string[],
-  { env = process.env, cwd = process.cwd(), timeoutMs = 30_000 }: { readonly env?: NodeJS.ProcessEnv; readonly cwd?: string; readonly timeoutMs?: number } = {},
-): Promise<Record<string, any>> {
+  { env = process.env, cwd = process.cwd(), timeoutMs = 30_000 }: CliInvokeOptions = {},
+): Promise<CliInvokeResult> {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
     let settled = false;
-    const finish = (val: Record<string, any>) => {
+    const finish = (val: CliInvokeResult) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -107,7 +175,7 @@ export function invokeCli(
       const outTrim = stdout.trim();
       if (outTrim) {
         try {
-          finish(JSON.parse(outTrim) as Record<string, any>);
+          finish(JSON.parse(outTrim) as CliInvokeResult);
           return;
         } catch {
           // fall through to stderr / raw error
@@ -116,7 +184,7 @@ export function invokeCli(
       const errTrim = stderr.trim();
       if (errTrim) {
         try {
-          finish(JSON.parse(errTrim) as Record<string, any>);
+          finish(JSON.parse(errTrim) as CliInvokeResult);
           return;
         } catch {
           finish({ ok: false, error: errTrim, exitCode: code, cliArgv: argv });
@@ -152,16 +220,20 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         const provArgs = ['providers', 'list'];
         pushFlag(provArgs, 'workspace', a.workspace);
         const exArgs = ['explain'];
-        if (a.contract) exArgs.push(a.contract);
+        const contractArg = optStrArg(a, 'contract');
+        if (contractArg) exArgs.push(contractArg);
         pushFlag(exArgs, 'workspace', a.workspace);
         const [catalog, providers, explain] = await Promise.all([
           run(['catalog', 'discover']),
           run(provArgs),
           run(exArgs),
         ]);
+        const catalogContracts = Array.isArray(catalog.contracts)
+          ? (catalog.contracts as ReadonlyArray<{ readonly id?: string }>)
+          : [];
         return {
-          view: a.tab || 'explorer',
-          focusContract: a.contract || catalog.contracts?.[0]?.id || 'harness-discovery@1',
+          view: optStrArg(a, 'tab') || 'explorer',
+          focusContract: contractArg || catalogContracts[0]?.id || 'harness-discovery@1',
           catalog,
           providers,
           explain,
@@ -233,7 +305,7 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         },
       },
       handler: async (a) => {
-        const argv = ['contract', 'resolve', a.contract];
+        const argv = ['contract', 'resolve', strArg(a, 'contract')];
         pushFlag(argv, 'version', a.version);
         pushFlag(argv, 'range', a.range);
         return run(argv);
@@ -257,11 +329,12 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         },
       },
       handler: async (a) => {
-        const argv = ['contract', 'get', a.contract];
+        const contract = strArg(a, 'contract');
+        const argv = ['contract', 'get', contract];
         pushFlag(argv, 'version', a.version);
         pushFlag(argv, 'range', a.range);
         pushFlag(argv, 'fields', a.fields);
-        return { view: 'explorer', focusContract: a.contract, ...(await run(argv)) };
+        return { view: 'explorer', focusContract: contract, ...(await run(argv)) };
       },
     },
     {
@@ -277,7 +350,7 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
           contract: { type: 'string', description: 'Contract channel ID or URI.' },
         },
       },
-      handler: async (a) => run(['contract', 'versions', a.contract]),
+      handler: async (a) => run(['contract', 'versions', strArg(a, 'contract')]),
     },
 
     // --- Framework Schemas, Patterns, Templates & Base Objects ---
@@ -298,7 +371,7 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         required: ['id'],
         properties: { id: { type: 'string' } },
       },
-      handler: async (a) => run(['schemas', 'get', a.id]),
+      handler: async (a) => run(['schemas', 'get', strArg(a, 'id')]),
     },
     {
       name: 'spi_patterns_list',
@@ -317,7 +390,7 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         required: ['id'],
         properties: { id: { type: 'string' } },
       },
-      handler: async (a) => run(['patterns', 'get', a.id]),
+      handler: async (a) => run(['patterns', 'get', strArg(a, 'id')]),
     },
     {
       name: 'spi_templates_list',
@@ -336,7 +409,7 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         required: ['id'],
         properties: { id: { type: 'string' } },
       },
-      handler: async (a) => run(['templates', 'get', a.id]),
+      handler: async (a) => run(['templates', 'get', strArg(a, 'id')]),
     },
     {
       name: 'spi_base_objects_list',
@@ -361,7 +434,7 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         },
       },
       handler: async (a) => {
-        const argv = ['base-objects', 'get', a.id];
+        const argv = ['base-objects', 'get', strArg(a, 'id')];
         pushFlag(argv, 'lang', a.lang);
         pushFlag(argv, 'fields', a.fields);
         return run(argv);
@@ -389,14 +462,15 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         },
       },
       handler: async (a) => {
-        const argv = ['construct', 'plan', `--contract=${a.contract}`];
+        const argv = ['construct', 'plan', `--contract=${strArg(a, 'contract')}`];
         pushFlag(argv, 'version', a.version);
         pushFlag(argv, 'role', a.role);
         pushFlag(argv, 'plugin-name', a.plugin_name);
         pushFlag(argv, 'provider-id', a.provider_id);
         pushFlag(argv, 'lang', a.lang);
         pushFlag(argv, 'transport', a.transport);
-        if (Array.isArray(a.features) && a.features.length > 0) pushFlag(argv, 'features', a.features.join(','));
+        const features = strArrayArg(a, 'features');
+        if (features && features.length > 0) pushFlag(argv, 'features', features.join(','));
         return { view: 'constructor', ...(await run(argv)) };
       },
     },
@@ -417,7 +491,7 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         },
       },
       handler: async (a) => {
-        const argv = ['contract', 'validate', a.target];
+        const argv = ['contract', 'validate', strArg(a, 'target')];
         pushFlag(argv, 'version', a.version);
         return run(argv);
       },
@@ -438,7 +512,8 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
       },
       handler: async (a) => {
         const argv = ['validate', 'descriptor'];
-        if (a.file) argv.push(a.file);
+        const file = optStrArg(a, 'file');
+        if (file) argv.push(file);
         if (a.descriptor) pushFlag(argv, 'json-input', JSON.stringify(a.descriptor));
         if (a.check_contract === false) argv.push('--no-contract-check');
         return run(argv);
@@ -459,7 +534,7 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         },
       },
       handler: async (a) => {
-        const argv = ['validate', 'capabilities', a.path];
+        const argv = ['validate', 'capabilities', strArg(a, 'path')];
         if (a.check_contracts === false) argv.push('--no-contract-check');
         return run(argv);
       },
@@ -482,7 +557,8 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
       },
       handler: async (a) => {
         const argv = ['validate', 'envelope'];
-        if (a.file) argv.push(a.file);
+        const file = optStrArg(a, 'file');
+        if (file) argv.push(file);
         if (a.envelope) pushFlag(argv, 'json-input', JSON.stringify(a.envelope));
         pushFlag(argv, 'kind', a.kind);
         pushFlag(argv, 'contract', a.contract);
@@ -506,7 +582,8 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
       },
       handler: async (a) => {
         const argv = ['validate', 'bindings'];
-        if (a.file) argv.push(a.file);
+        const file = optStrArg(a, 'file');
+        if (file) argv.push(file);
         pushFlag(argv, 'scope', a.scope);
         pushFlag(argv, 'workspace', a.workspace);
         return run(argv);
@@ -527,7 +604,7 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         },
       },
       handler: async (a) => {
-        const argv = ['validate', 'plugin', a.dir];
+        const argv = ['validate', 'plugin', strArg(a, 'dir')];
         if (a.run_tck) argv.push('--run-tck');
         return run(argv);
       },
@@ -551,8 +628,9 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         },
       },
       handler: async (a) => {
-        const argv = ['semver', 'check', a.version];
-        if (a.range) argv.push(a.range);
+        const argv = ['semver', 'check', strArg(a, 'version')];
+        const range = optStrArg(a, 'range');
+        if (range) argv.push(range);
         pushFlag(argv, 'channel', a.channel);
         pushFlag(argv, 'compare-to', a.compare_to);
         pushFlag(argv, 'ref', a.ref);
@@ -600,7 +678,8 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
       },
       handler: async (a) => {
         const argv = ['explain'];
-        if (a.contract) argv.push(a.contract);
+        const contract = optStrArg(a, 'contract');
+        if (contract) argv.push(contract);
         pushFlag(argv, 'range', a.contract_range);
         if (a.include_prerelease) argv.push('--include-prerelease');
         pushFlag(argv, 'cardinality', a.cardinality);
@@ -627,11 +706,14 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         },
       },
       handler: async (a) => {
-        const argv = ['bind', a.contract];
-        if (a.provider) argv.push(a.provider);
+        const argv = ['bind', strArg(a, 'contract')];
+        const provider = optStrArg(a, 'provider');
+        if (provider) argv.push(provider);
         pushFlag(argv, 'range', a.contract_range);
-        if (Array.isArray(a.order)) pushFlag(argv, 'order', a.order.join(','));
-        if (Array.isArray(a.disabled)) pushFlag(argv, 'disabled', a.disabled.join(','));
+        const order = strArrayArg(a, 'order');
+        if (order) pushFlag(argv, 'order', order.join(','));
+        const disabled = strArrayArg(a, 'disabled');
+        if (disabled) pushFlag(argv, 'disabled', disabled.join(','));
         pushFlag(argv, 'scope', a.scope);
         pushFlag(argv, 'workspace', a.workspace);
         return run(argv);
@@ -662,7 +744,8 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         },
       },
       handler: async (a) => {
-        const argv = ['invoke', a.contract, a.op];
+        const contract = strArg(a, 'contract');
+        const argv = ['invoke', contract, strArg(a, 'op')];
         pushFlag(argv, 'provider', a.provider);
         if (a.params !== undefined) pushFlag(argv, 'params', JSON.stringify(a.params));
         if (a.mock_result !== undefined) pushFlag(argv, 'mock-json', JSON.stringify(a.mock_result));
@@ -673,7 +756,7 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         if (a.validate_output === false) argv.push('--no-validate-output');
         pushFlag(argv, 'workspace', a.workspace);
         const res = await run(argv);
-        return { view: 'playground', focusContract: res.contract || a.contract, invocation: res, ok: res.ok };
+        return { view: 'playground', focusContract: (typeof res.contract === 'string' && res.contract) || contract, invocation: res, ok: res.ok };
       },
     },
     {
@@ -698,15 +781,17 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         },
       },
       handler: async (a) => {
-        const argv = ['compare', a.contract, a.op];
-        if (Array.isArray(a.providers) && a.providers.length > 0) pushFlag(argv, 'providers', a.providers.join(','));
+        const contract = strArg(a, 'contract');
+        const argv = ['compare', contract, strArg(a, 'op')];
+        const providers = strArrayArg(a, 'providers');
+        if (providers && providers.length > 0) pushFlag(argv, 'providers', providers.join(','));
         if (a.params !== undefined) pushFlag(argv, 'params', JSON.stringify(a.params));
         if (a.mock_result !== undefined) pushFlag(argv, 'mock-json', JSON.stringify(a.mock_result));
         pushFlag(argv, 'range', a.contract_range);
         if (a.validate_output === false) argv.push('--no-validate-output');
         pushFlag(argv, 'workspace', a.workspace);
         const res = await run(argv);
-        return { view: 'playground', focusContract: res.contract || a.contract, comparison: res, ok: res.ok };
+        return { view: 'playground', focusContract: (typeof res.contract === 'string' && res.contract) || contract, comparison: res, ok: res.ok };
       },
     },
     {
@@ -727,8 +812,9 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         },
       },
       handler: async (a) => {
-        const argv = ['verify', a.contract];
-        if (a.provider) argv.push(a.provider);
+        const argv = ['verify', strArg(a, 'contract')];
+        const provider = optStrArg(a, 'provider');
+        if (provider) argv.push(provider);
         pushFlag(argv, 'contract-version', a.contract_version);
         pushFlag(argv, 'descriptor', a.descriptor_path);
         pushFlag(argv, 'workspace', a.workspace);
@@ -774,9 +860,10 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         },
       },
       handler: async (a) => {
-        const argv = ['config', 'catalog-add', `--id=${a.id}`, `--source=${a.source}`];
+        const argv = ['config', 'catalog-add', `--id=${strArg(a, 'id')}`, `--source=${strArg(a, 'source')}`];
         pushFlag(argv, 'priority', a.priority);
-        if (Array.isArray(a.domains) && a.domains.length > 0) pushFlag(argv, 'domains', a.domains.join(','));
+        const domains = strArrayArg(a, 'domains');
+        if (domains && domains.length > 0) pushFlag(argv, 'domains', domains.join(','));
         pushFlag(argv, 'auth-token-env', a.auth_token_env);
         return run(argv);
       },
@@ -809,7 +896,7 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         },
       },
       handler: async (a) => {
-        const argv = ['contract', 'init', a.contract];
+        const argv = ['contract', 'init', strArg(a, 'contract')];
         pushFlag(argv, 'version', a.version);
         pushFlag(argv, 'name', a.name);
         pushFlag(argv, 'cardinality', a.cardinality);
@@ -829,7 +916,7 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         required: ['path'],
         properties: { path: { type: 'string' } },
       },
-      handler: async (a) => run(['contract', 'lint', a.path]),
+      handler: async (a) => run(['contract', 'lint', strArg(a, 'path')]),
     },
     {
       name: 'spi_contract_install_local',
@@ -846,7 +933,7 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         },
       },
       handler: async (a) => {
-        const argv = ['contract', 'install-local', a.dir];
+        const argv = ['contract', 'install-local', strArg(a, 'dir')];
         pushFlag(argv, 'scope', a.scope);
         pushFlag(argv, 'workspace', a.workspace);
         return run(argv);
@@ -865,7 +952,7 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
           new_path: { type: 'string', description: 'Path, contract ID, or URI of the candidate contract.' },
         },
       },
-      handler: async (a) => run(['contract', 'diff', a.old_path, a.new_path]),
+      handler: async (a) => run(['contract', 'diff', strArg(a, 'old_path'), strArg(a, 'new_path')]),
     },
     {
       name: 'spi_contract_publish',
@@ -882,7 +969,7 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         },
       },
       handler: async (a) => {
-        const argv = ['contract', 'publish', a.dir];
+        const argv = ['contract', 'publish', strArg(a, 'dir')];
         pushFlag(argv, 'registry', a.registry);
         pushFlag(argv, 'token-env', a.token_env);
         return run(argv);
@@ -902,7 +989,7 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         },
       },
       handler: async (a) => {
-        const argv = ['federate', 'register', a.url];
+        const argv = ['federate', 'register', strArg(a, 'url')];
         pushFlag(argv, 'registry', a.registry);
         return run(argv);
       },
@@ -931,7 +1018,8 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
       inputSchema: { type: 'object', additionalProperties: false, properties: { contract: { type: 'string' } } },
       handler: async (a) => {
         const exArgs = ['explain'];
-        if (a.contract) exArgs.push(a.contract);
+        const contract = optStrArg(a, 'contract');
+        if (contract) exArgs.push(contract);
         const [catalog, providers, explain] = await Promise.all([
           run(['catalog', 'discover']),
           run(['providers', 'list']),
@@ -958,11 +1046,14 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         },
       },
       handler: async (a) => {
-        const argv = ['bind', a.contract];
-        if (a.provider) argv.push(a.provider);
+        const argv = ['bind', strArg(a, 'contract')];
+        const provider = optStrArg(a, 'provider');
+        if (provider) argv.push(provider);
         pushFlag(argv, 'range', a.contract_range);
-        if (Array.isArray(a.order)) pushFlag(argv, 'order', a.order.join(','));
-        if (Array.isArray(a.disabled)) pushFlag(argv, 'disabled', a.disabled.join(','));
+        const order = strArrayArg(a, 'order');
+        if (order) pushFlag(argv, 'order', order.join(','));
+        const disabled = strArrayArg(a, 'disabled');
+        if (disabled) pushFlag(argv, 'disabled', disabled.join(','));
         pushFlag(argv, 'scope', a.scope);
         return run(argv);
       },
@@ -982,7 +1073,7 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         },
       },
       handler: async (a) => {
-        const argv = ['events', 'test', a.contract];
+        const argv = ['events', 'test', strArg(a, 'contract')];
         pushFlag(argv, 'type', a.type);
         pushFlag(argv, 'subject', a.subject);
         return run(argv);
@@ -993,17 +1084,18 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
 
 export async function handleRpc(
   request: JsonRpcRequest | null | undefined,
-  { defaultCwd = process.cwd(), env = process.env }: { readonly defaultCwd?: string; readonly env?: NodeJS.ProcessEnv } = {},
-): Promise<Record<string, any> | null> {
+  { defaultCwd = process.cwd(), env = process.env }: HandleRpcOptions = {},
+): Promise<JsonRpcResponse | null> {
   const { method, id, params = {} } = request ?? {};
   if (id === undefined) return null;
 
-  const ok = (result: unknown) => ({ jsonrpc: '2.0', id, result });
-  const err = (code: number, message: string) => ({ jsonrpc: '2.0', id, error: { code, message } });
+  const ok = (result: McpRpcResultPayload): JsonRpcResponse => ({ jsonrpc: '2.0', id, result });
+  const err = (code: number, message: string): JsonRpcResponse => ({ jsonrpc: '2.0', id, error: { code, message } });
   if (request?.jsonrpc !== '2.0') return err(-32600, 'Invalid JSON-RPC request');
 
   if (method === 'initialize') {
-    const version = PROTOCOL_VERSIONS.includes(params.protocolVersion) ? params.protocolVersion : PROTOCOL_VERSIONS[0];
+    const reqProto = typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
+    const version = (PROTOCOL_VERSIONS as readonly string[]).includes(reqProto) ? reqProto : PROTOCOL_VERSIONS[0];
     return ok({
       protocolVersion: version,
       capabilities: { tools: {}, resources: {} },
@@ -1106,11 +1198,16 @@ export async function handleRpc(
 
   if (method !== 'tools/call') return err(-32601, `Unknown MCP method: ${method}`);
 
-  const tool = tools.find((t) => t.name === params.name);
-  if (!tool) return err(-32602, `Unknown tool: ${params.name}`);
+  const toolName = typeof params.name === 'string' ? params.name : '';
+  const tool = tools.find((t) => t.name === toolName);
+  if (!tool) return err(-32602, `Unknown tool: ${String(params.name)}`);
 
   try {
-    const structured = await tool.handler(params.arguments ?? {});
+    const toolArgs =
+      params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
+        ? (params.arguments as McpJsonObject)
+        : {};
+    const structured = await tool.handler(toolArgs);
     const isErr = structured?.ok === false;
     return ok({
       content: [{ type: 'text', text: JSON.stringify(structured, null, 2) }],

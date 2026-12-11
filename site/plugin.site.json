@@ -1,7 +1,7 @@
 {
   "name": "harness-spi",
   "displayName": "Harness SPI",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "headline": "Open Service Provider Interface & HTTP-discoverable IoC framework for AI coding harnesses",
   "summary": "Vendor-neutral Plugin-to-Plugin IoC / DI, Extension Points, Pipelines, IPC, and Typed Events specification powered by an AI-optimized Cloudflare edge registry (D1 FTS5 + R2 + Vectorize v2), thin SDK + TCK plugin (MCP -> CLI -> HTTP), and interactive SEP-1865 MCP Apps Studio.",
   "marketplace": "ryanhelms/marketplace",
@@ -65,6 +65,11 @@
     }
   ],
   "releases": [
+    {
+      "version": "0.6.1",
+      "date": "2026-12-11",
+      "summary": "Strict TypeScript generics & explicit return-type hardening across all 40 production modules: eliminated all 75+ any/unknown escapes (0 remaining), added SpiOperationHandlers<TContract> zero-cast provider dispatch, generic CliActionMap & runCliAction<TAction>, strongly-typed StudioToolMap & studio/types.ts, SpiContractInvoker + Registry adapters (RegisteredSpiTransport / RegisteredPipelineStrategy), test/strict-types-invariant.test.mts regression guard (24/24 core + 17/17 site tests), and synced locked strict-typing-and-design-patterns.md rule."
+    },
     {
       "version": "0.6.0",
       "date": "2026-12-11",

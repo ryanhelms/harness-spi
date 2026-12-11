@@ -7,8 +7,20 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildCatalog } from '../catalog/build-catalog.mts';
+import type { CatalogIndexSectionSuccess, CatalogSchemaSuccess } from '../lib/catalog-client.mts';
+import type { ConfigCacheClearResult, ConfigCatalogAddResult, ConfigGetResult, SemverCheckResult } from '../lib/cli-core.mts';
 import { registerProvider } from '../lib/container.mts';
+import type { InitContractResult } from '../lib/contracts-lifecycle.mts';
 import { handleRpc } from '../lib/mcp.mts';
+import type { FailedUriResolution, ResolvedContractUri } from '../lib/types.mts';
+import type { FetchContractResult, InstallLocalContractSuccess } from '../lib/uri-resolver.mts';
+import type {
+  BindingsValidationResult,
+  ContractValidationResult,
+  DescriptorValidationResult,
+  EnvelopeValidationResult,
+  PluginValidationResult,
+} from '../lib/validators.mts';
 import { startCatalogServer } from '../server/node-server.mts';
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -21,10 +33,14 @@ function makeTempEnv() {
   };
 }
 
-async function callMcp(name: string, args: Record<string, unknown>, ctx: { defaultCwd: string; env: NodeJS.ProcessEnv }) {
+async function callMcp<TResult = Record<string, unknown>>(
+  name: string,
+  args: Record<string, unknown>,
+  ctx: { defaultCwd: string; env: NodeJS.ProcessEnv },
+): Promise<TResult> {
   const resp = await handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, ctx);
-  assert.ok(resp?.result, JSON.stringify(resp));
-  return resp.result.structuredContent;
+  assert.ok(resp?.result?.structuredContent, JSON.stringify(resp));
+  return resp.result.structuredContent as TResult;
 }
 
 test('Static architecture invariant: lib/mcp.mts MUST strictly execute CLI and import zero runtime/catalog/validator internals', () => {
@@ -119,29 +135,29 @@ test('Authoritative Contract URI retrieval: file://, local/*, direct remote URL,
   };
 
   try {
-    const domRes = await callMcp('spi_contract_resolve', { contract: 'acme.com/billing@1' }, ctx);
+    const domRes = await callMcp<ResolvedContractUri>('spi_contract_resolve', { contract: 'acme.com/billing@1' }, ctx);
     assert.equal(domRes.ok, true);
     assert.equal(domRes.locationKind, 'remote-domain');
     assert.equal(domRes.authority, 'acme.com');
 
-    const domGot = await callMcp('spi_contract_get', { contract: 'acme.com/billing@1' }, ctx);
+    const domGot = await callMcp<FetchContractResult>('spi_contract_get', { contract: 'acme.com/billing@1' }, ctx);
     assert.equal(domGot.ok, true);
-    assert.equal(domGot.contract.id, 'acme.com/billing@1');
-    assert.ok(domGot.meta.resolvedUri.startsWith(domainOrigin));
+    assert.equal(domGot.contract?.id, 'acme.com/billing@1');
+    assert.ok(domGot.meta?.resolvedUri.startsWith(domainOrigin));
     assert.ok(hits.some((u) => u.includes('acme.com__billing@1')));
 
     const directUrl = `${domainOrigin}/direct/contract.json`;
-    const directGot = await callMcp('spi_contract_get', { contract: directUrl }, ctx);
+    const directGot = await callMcp<FetchContractResult>('spi_contract_get', { contract: directUrl }, ctx);
     assert.equal(directGot.ok, true);
-    assert.equal(directGot.meta.resolvedUri, directUrl);
+    assert.equal(directGot.meta?.resolvedUri, directUrl);
     assert.ok(hits.includes('/direct/contract.json'));
 
-    const badHttp = await callMcp('spi_contract_resolve', { contract: 'http://example.com/contract.json' }, ctx);
+    const badHttp = await callMcp<FailedUriResolution>('spi_contract_resolve', { contract: 'http://example.com/contract.json' }, ctx);
     assert.equal(badHttp.ok, false);
     assert.equal(badHttp.code, 'PERMISSION_DENIED');
 
     const draftDir = path.join(dir, 'drafts');
-    const initRes = await callMcp(
+    const initRes = await callMcp<InitContractResult>(
       'spi_contract_init',
       {
         contract: 'local/voice-draft@0.1',
@@ -153,25 +169,25 @@ test('Authoritative Contract URI retrieval: file://, local/*, direct remote URL,
     assert.equal(initRes.ok, true);
 
     const fileUri = pathToFileURL(path.join(initRes.outDir, 'contract.json')).toString();
-    const fileGot = await callMcp('spi_contract_get', { contract: fileUri }, ctx);
+    const fileGot = await callMcp<FetchContractResult>('spi_contract_get', { contract: fileUri }, ctx);
     assert.equal(fileGot.ok, true);
-    assert.equal(fileGot.meta.locationKind, 'local-file');
-    assert.equal(fileGot.contract.id, 'local/voice-draft@0.1');
+    assert.equal(fileGot.meta?.locationKind, 'local-file');
+    assert.equal(fileGot.contract?.id, 'local/voice-draft@0.1');
 
-    const inst = await callMcp('spi_contract_install_local', { dir: initRes.outDir }, ctx);
+    const inst = await callMcp<InstallLocalContractSuccess>('spi_contract_install_local', { dir: initRes.outDir }, ctx);
     assert.equal(inst.ok, true);
     assert.equal(inst.contract, 'local/voice-draft@0.1');
 
-    const localGot = await callMcp('spi_contract_get', { contract: 'local/voice-draft@0.1' }, ctx);
+    const localGot = await callMcp<FetchContractResult>('spi_contract_get', { contract: 'local/voice-draft@0.1' }, ctx);
     assert.equal(localGot.ok, true);
-    assert.equal(localGot.meta.locationKind, 'local-registry');
-    assert.equal(localGot.contract.version, '0.1.0');
+    assert.equal(localGot.meta?.locationKind, 'local-registry');
+    assert.equal(localGot.contract?.version, '0.1.0');
 
-    const valDomain = await callMcp('spi_contract_validate', { target: 'acme.com/billing@1' }, ctx);
+    const valDomain = await callMcp<ContractValidationResult>('spi_contract_validate', { target: 'acme.com/billing@1' }, ctx);
     assert.equal(valDomain.ok, true, JSON.stringify(valDomain));
     assert.equal(valDomain.locationKind, 'remote-domain');
 
-    const valLocal = await callMcp('spi_contract_validate', { target: 'local/voice-draft@0.1' }, ctx);
+    const valLocal = await callMcp<ContractValidationResult>('spi_contract_validate', { target: 'local/voice-draft@0.1' }, ctx);
     assert.equal(valLocal.ok, true, JSON.stringify(valLocal));
     assert.equal(valLocal.locationKind, 'local-registry');
   } finally {
@@ -189,27 +205,27 @@ test('Full validation & framework CLI/MCP toolset: descriptor, capabilities, env
   const ctx = { defaultCwd: dir, env: { ...env, HARNESS_SPI_CATALOG_URL: srv.wellKnownUrl } };
 
   try {
-    const schemas = await callMcp('spi_schemas_list', {}, ctx);
+    const schemas = await callMcp<CatalogIndexSectionSuccess>('spi_schemas_list', {}, ctx);
     assert.equal(schemas.ok, true);
-    assert.ok(schemas.items.length >= 8);
+    assert.ok((schemas.items?.length ?? 0) >= 8);
 
-    const schemaDoc = await callMcp('spi_schemas_get', { id: 'provider-descriptor' }, ctx);
+    const schemaDoc = await callMcp<CatalogSchemaSuccess>('spi_schemas_get', { id: 'provider-descriptor' }, ctx);
     assert.equal(schemaDoc.ok, true);
     assert.equal(schemaDoc.id, 'provider-descriptor');
 
-    const patterns = await callMcp('spi_patterns_list', {}, ctx);
+    const patterns = await callMcp<CatalogIndexSectionSuccess>('spi_patterns_list', {}, ctx);
     assert.equal(patterns.ok, true);
-    assert.ok(patterns.items.length >= 5);
+    assert.ok((patterns.items?.length ?? 0) >= 5);
 
-    const templates = await callMcp('spi_templates_list', {}, ctx);
+    const templates = await callMcp<CatalogIndexSectionSuccess>('spi_templates_list', {}, ctx);
     assert.equal(templates.ok, true);
-    assert.ok(templates.items.length >= 4);
+    assert.ok((templates.items?.length ?? 0) >= 4);
 
-    const baseObjs = await callMcp('spi_base_objects_list', {}, ctx);
+    const baseObjs = await callMcp<CatalogIndexSectionSuccess>('spi_base_objects_list', {}, ctx);
     assert.equal(baseObjs.ok, true);
-    assert.ok(baseObjs.items.length >= 8);
+    assert.ok((baseObjs.items?.length ?? 0) >= 8);
 
-    const svCheck = await callMcp('spi_semver_check', { version: '1.2.0', range: '^1.1.0', channel: 'harness-discovery@1' }, ctx);
+    const svCheck = await callMcp<SemverCheckResult>('spi_semver_check', { version: '1.2.0', range: '^1.1.0', channel: 'harness-discovery@1' }, ctx);
     assert.equal(svCheck.ok, true);
     assert.equal(svCheck.satisfies, true);
     assert.equal(svCheck.channelMatch, true);
@@ -226,11 +242,11 @@ test('Full validation & framework CLI/MCP toolset: descriptor, capabilities, env
       },
       { env: ctx.env },
     );
-    const descOk = await callMcp('spi_validate_descriptor', { file: reg.file }, ctx);
+    const descOk = await callMcp<DescriptorValidationResult>('spi_validate_descriptor', { file: reg.file }, ctx);
     assert.equal(descOk.ok, true, JSON.stringify(descOk));
-    assert.ok(descOk.resolvedContractUri.includes('harness-discovery@1'));
+    assert.ok(descOk.resolvedContractUri?.includes('harness-discovery@1'));
 
-    const descBad = await callMcp(
+    const descBad = await callMcp<DescriptorValidationResult>(
       'spi_validate_descriptor',
       {
         descriptor: {
@@ -248,7 +264,7 @@ test('Full validation & framework CLI/MCP toolset: descriptor, capabilities, env
     assert.equal(descBad.ok, false);
     assert.ok(descBad.errors.some((e: string) => e.includes('resolve-homes')));
 
-    const envReqOk = await callMcp(
+    const envReqOk = await callMcp<EnvelopeValidationResult>(
       'spi_validate_envelope',
       {
         envelope: { spi: '0.2', id: 'req_1', contract: 'policy-guard@1', contractVersion: '1.0.0', op: 'evaluate-command', params: { command: 'git status' } },
@@ -257,7 +273,7 @@ test('Full validation & framework CLI/MCP toolset: descriptor, capabilities, env
     );
     assert.equal(envReqOk.ok, true, JSON.stringify(envReqOk));
 
-    const envReqBad = await callMcp(
+    const envReqBad = await callMcp<EnvelopeValidationResult>(
       'spi_validate_envelope',
       {
         envelope: { spi: '0.2', id: 'req_2', contract: 'policy-guard@1', contractVersion: '1.0.0', op: 'evaluate-command', params: {} },
@@ -267,7 +283,7 @@ test('Full validation & framework CLI/MCP toolset: descriptor, capabilities, env
     assert.equal(envReqBad.ok, false);
     assert.ok(envReqBad.errors.some((e: string) => e.includes('command')));
 
-    const envEvtBad = await callMcp(
+    const envEvtBad = await callMcp<EnvelopeValidationResult>(
       'spi_validate_envelope',
       {
         envelope: { spi: '0.2', id: 'evt_1', contract: 'harness-discovery@1', type: 'made.up.event', source: 'test@1.0.0', time: new Date().toISOString() },
@@ -283,7 +299,7 @@ test('Full validation & framework CLI/MCP toolset: descriptor, capabilities, env
       path.join(goodWs, '.harness-spi.json'),
       JSON.stringify({ spiVersion: '0.2', bindings: { 'harness-discovery@1': { preferred: ['static-valid'], contractRange: '^1.0.0' } } }),
     );
-    const wsOk = await callMcp('spi_validate_bindings', { file: path.join(goodWs, '.harness-spi.json') }, ctx);
+    const wsOk = await callMcp<BindingsValidationResult>('spi_validate_bindings', { file: path.join(goodWs, '.harness-spi.json') }, ctx);
     assert.equal(wsOk.ok, true, JSON.stringify(wsOk));
 
     const badWs = path.join(dir, 'bad-repo');
@@ -292,7 +308,7 @@ test('Full validation & framework CLI/MCP toolset: descriptor, capabilities, env
       path.join(badWs, '.harness-spi.json'),
       JSON.stringify({ spiVersion: '0.2', bindings: { 'harness-discovery@1': { exec: { command: 'rm -rf /' } } } }),
     );
-    const wsBad = await callMcp('spi_validate_bindings', { file: path.join(badWs, '.harness-spi.json') }, ctx);
+    const wsBad = await callMcp<BindingsValidationResult>('spi_validate_bindings', { file: path.join(badWs, '.harness-spi.json') }, ctx);
     assert.equal(wsBad.ok, false);
     assert.ok(wsBad.errors.some((e: string) => e.includes('exec')));
 
@@ -307,17 +323,17 @@ test('Full validation & framework CLI/MCP toolset: descriptor, capabilities, env
         subscribes: [{ contract: 'harness-discovery@1', events: ['instruction.changed'] }],
       }),
     );
-    const pluginVal = await callMcp('spi_validate_plugin', { dir: goodWs, run_tck: true }, ctx);
+    const pluginVal = await callMcp<PluginValidationResult>('spi_validate_plugin', { dir: goodWs, run_tck: true }, ctx);
     assert.equal(pluginVal.ok, true, JSON.stringify(pluginVal));
     assert.equal(pluginVal.tckResults.length, 1);
-    assert.equal(pluginVal.tckResults[0].ok, true);
+    assert.equal(pluginVal.tckResults[0]?.ok, true);
 
-    const addCat = await callMcp('spi_config_catalog_add', { id: 'corp', source: srv.wellKnownUrl, priority: 250, domains: ['corp.example'] }, ctx);
+    const addCat = await callMcp<ConfigCatalogAddResult>('spi_config_catalog_add', { id: 'corp', source: srv.wellKnownUrl, priority: 250, domains: ['corp.example'] }, ctx);
     assert.equal(addCat.ok, true);
-    const gotCfg = await callMcp('spi_config_get', {}, ctx);
+    const gotCfg = await callMcp<ConfigGetResult>('spi_config_get', {}, ctx);
     assert.equal(gotCfg.ok, true);
-    assert.ok(gotCfg.config.catalogs.some((c: any) => c.id === 'corp'));
-    const cleared = await callMcp('spi_config_cache_clear', {}, ctx);
+    assert.ok(gotCfg.config.catalogs.some((c) => c.id === 'corp'));
+    const cleared = await callMcp<ConfigCacheClearResult>('spi_config_cache_clear', {}, ctx);
     assert.equal(cleared.ok, true);
   } finally {
     await srv.close();
