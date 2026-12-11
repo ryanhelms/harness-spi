@@ -8,6 +8,10 @@ export interface SearchDocumentFacets {
   readonly languages?: readonly string[];
   readonly features?: readonly string[];
   readonly tags?: readonly string[];
+  readonly trust?: string | null;
+  readonly status?: string | null;
+  readonly namespace?: string | null;
+  readonly sourceDomain?: string | null;
   readonly [k: string]: unknown;
 }
 
@@ -19,6 +23,10 @@ export interface SearchIndexDocument {
   readonly url: string;
   readonly summary: string;
   readonly estimatedTokens: number;
+  readonly trust?: string | null;
+  readonly status?: string | null;
+  readonly namespace?: string | null;
+  readonly sourceDomain?: string | null;
   readonly facets?: SearchDocumentFacets;
   readonly tokens?: readonly string[];
 }
@@ -38,6 +46,11 @@ export interface SearchQueryParams {
   readonly lang?: string | null;
   readonly feature?: string | null;
   readonly tag?: string | null;
+  readonly trust?: string | null;
+  readonly status?: string | null;
+  readonly namespace?: string | null;
+  readonly sourceDomain?: string | null;
+  readonly offset?: number | null;
   readonly maxTokens?: number | null;
   readonly limit?: number;
 }
@@ -50,26 +63,40 @@ export interface SearchResultItem {
   readonly url: string;
   readonly summary: string;
   readonly estimatedTokens: number;
+  readonly trust?: string | null;
+  readonly status?: string | null;
+  readonly namespace?: string | null;
+  readonly sourceDomain?: string | null;
+  readonly catalogId?: string;
   readonly facets: SearchDocumentFacets;
   readonly score: number;
+}
+
+export interface SearchResultFilters {
+  readonly kind: string | null;
+  readonly cardinality: string | null;
+  readonly transport: string | null;
+  readonly lang: string | null;
+  readonly feature: string | null;
+  readonly tag: string | null;
+  readonly trust: string | null;
+  readonly status: string | null;
+  readonly namespace: string | null;
+  readonly sourceDomain: string | null;
+  readonly offset: number;
+  readonly maxTokens: number | null;
 }
 
 export interface SearchCatalogResult {
   readonly ok: boolean;
   readonly error?: string;
   readonly query?: string;
-  readonly filters?: {
-    readonly kind: string | null;
-    readonly cardinality: string | null;
-    readonly transport: string | null;
-    readonly lang: string | null;
-    readonly feature: string | null;
-    readonly tag: string | null;
-    readonly maxTokens: number | null;
-  };
+  readonly filters?: SearchResultFilters;
   readonly totalMatches?: number;
   readonly returned?: number;
   readonly estimatedTokensTotal?: number;
+  readonly hasMore?: boolean;
+  readonly nextOffset?: number | null;
   readonly results: SearchResultItem[];
 }
 
@@ -96,23 +123,85 @@ export function tokenizeQuery(text: unknown): string[] {
     .filter((t) => t.length >= 2);
 }
 
+interface FilterableSearchCandidate {
+  readonly kind: string;
+  readonly trust?: string | null;
+  readonly status?: string | null;
+  readonly namespace?: string | null;
+  readonly sourceDomain?: string | null;
+  readonly facets?: SearchDocumentFacets;
+}
+
+function matchesSearchFilters(item: FilterableSearchCandidate, params: SearchQueryParams): boolean {
+  const f = item.facets || {};
+  const docTrust = (item.trust ?? f.trust ?? null) as string | null;
+  const docStatus = (item.status ?? f.status ?? null) as string | null;
+  const docNamespace = (item.namespace ?? f.namespace ?? null) as string | null;
+  const docSourceDomain = (item.sourceDomain ?? f.sourceDomain ?? null) as string | null;
+  if (params.kind && item.kind !== params.kind) return false;
+  if (params.cardinality && f.cardinality !== params.cardinality) return false;
+  if (params.transport && !(f.transports || []).includes(params.transport)) return false;
+  if (params.lang && !(f.languages || []).includes(params.lang)) return false;
+  if (params.feature && !(f.features || []).includes(params.feature)) return false;
+  if (params.tag && !(f.tags || []).includes(params.tag)) return false;
+  if (params.trust && docTrust !== params.trust) return false;
+  if (params.status && docStatus !== params.status) return false;
+  if (params.namespace && docNamespace !== params.namespace) return false;
+  if (params.sourceDomain && docSourceDomain !== params.sourceDomain) return false;
+  return true;
+}
+
+function paginateSearchResults(scored: readonly SearchResultItem[], params: SearchQueryParams = {}): SearchCatalogResult {
+  const startOffset = Math.max(0, Math.floor(Number(params.offset) || 0));
+  const maxResults = Math.max(1, Math.min(50, Number(params.limit) || 10));
+  const budget = params.maxTokens ? Math.max(100, Number(params.maxTokens)) : null;
+  const sliced = scored.slice(startOffset);
+  const final: SearchResultItem[] = [];
+  let tokenTotal = 0;
+  for (const item of sliced) {
+    if (final.length >= maxResults) break;
+    if (budget && final.length > 0 && tokenTotal + item.estimatedTokens > budget) continue;
+    final.push(item);
+    tokenTotal += item.estimatedTokens || 0;
+  }
+  const nextCandidate = startOffset + final.length;
+  const hasMore = nextCandidate < scored.length;
+  const nextOffset = hasMore ? nextCandidate : null;
+
+  return {
+    ok: true,
+    query: params.q || '',
+    filters: {
+      kind: params.kind ?? null,
+      cardinality: params.cardinality ?? null,
+      transport: params.transport ?? null,
+      lang: params.lang ?? null,
+      feature: params.feature ?? null,
+      tag: params.tag ?? null,
+      trust: params.trust ?? null,
+      status: params.status ?? null,
+      namespace: params.namespace ?? null,
+      sourceDomain: params.sourceDomain ?? null,
+      offset: startOffset,
+      maxTokens: budget,
+    },
+    totalMatches: scored.length,
+    returned: final.length,
+    estimatedTokensTotal: tokenTotal,
+    hasMore,
+    nextOffset,
+    results: final,
+  };
+}
+
 export function searchCatalogIndex(
   index: SearchIndex | null | undefined,
-  {
-    q = '',
-    kind = null,
-    cardinality = null,
-    transport = null,
-    lang = null,
-    feature = null,
-    tag = null,
-    maxTokens = null,
-    limit = 10,
-  }: SearchQueryParams = {},
+  params: SearchQueryParams = {},
 ): SearchCatalogResult {
   if (!index || !Array.isArray(index.documents)) {
     return { ok: false, error: 'Invalid search index', results: [] };
   }
+  const q = params.q || '';
   const qTokens = tokenizeQuery(q);
   const k1 = 1.5;
   const b = 0.75;
@@ -122,13 +211,8 @@ export function searchCatalogIndex(
 
   const scored: SearchResultItem[] = [];
   for (const doc of index.documents) {
+    if (!matchesSearchFilters(doc, params)) continue;
     const f = doc.facets || {};
-    if (kind && doc.kind !== kind) continue;
-    if (cardinality && f.cardinality !== cardinality) continue;
-    if (transport && !(f.transports || []).includes(transport)) continue;
-    if (lang && !(f.languages || []).includes(lang)) continue;
-    if (feature && !(f.features || []).includes(feature)) continue;
-    if (tag && !(f.tags || []).includes(tag)) continue;
 
     let score = 0;
     if (qTokens.length === 0) {
@@ -161,6 +245,11 @@ export function searchCatalogIndex(
       if (score <= 0) continue;
     }
 
+    const docTrust = (doc.trust ?? f.trust ?? null) as string | null;
+    const docStatus = (doc.status ?? f.status ?? null) as string | null;
+    const docNamespace = (doc.namespace ?? f.namespace ?? null) as string | null;
+    const docSourceDomain = (doc.sourceDomain ?? f.sourceDomain ?? null) as string | null;
+
     scored.push({
       chunkId: doc.chunkId,
       kind: doc.kind,
@@ -169,33 +258,55 @@ export function searchCatalogIndex(
       url: doc.url,
       summary: doc.summary,
       estimatedTokens: doc.estimatedTokens,
+      ...(docTrust ? { trust: docTrust } : {}),
+      ...(docStatus ? { status: docStatus } : {}),
+      ...(docNamespace ? { namespace: docNamespace } : {}),
+      ...(docSourceDomain ? { sourceDomain: docSourceDomain } : {}),
       facets: f,
       score: Number(score.toFixed(4)),
     });
   }
 
   scored.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+  return paginateSearchResults(scored, params);
+}
 
-  const maxResults = Math.max(1, Math.min(50, Number(limit) || 10));
-  const budget = maxTokens ? Math.max(100, Number(maxTokens)) : null;
-  const final: SearchResultItem[] = [];
-  let tokenTotal = 0;
-  for (const item of scored) {
-    if (final.length >= maxResults) break;
-    if (budget && final.length > 0 && tokenTotal + item.estimatedTokens > budget) continue;
-    final.push(item);
-    tokenTotal += item.estimatedTokens || 0;
+/**
+ * Merge, deduplicate, re-rank, and paginate search batches across multiple catalogs and local contracts.
+ */
+export function mergeSearchResults(
+  batches: readonly SearchCatalogResult[],
+  params: SearchQueryParams = {},
+): SearchCatalogResult {
+  const okBatches = batches.filter((b): b is SearchCatalogResult => Boolean(b && b.ok && Array.isArray(b.results)));
+  if (okBatches.length === 0 && batches.length > 0) {
+    const firstErr = batches.find((b) => b && !b.ok && b.error)?.error;
+    return { ok: false, error: firstErr || 'Search failed across all catalogs', results: [] };
   }
 
-  return {
-    ok: true,
-    query: q,
-    filters: { kind, cardinality, transport, lang, feature, tag, maxTokens: budget },
-    totalMatches: scored.length,
-    returned: final.length,
-    estimatedTokensTotal: tokenTotal,
-    results: final,
-  };
+  const deduped = new Map<string, { readonly item: SearchResultItem; readonly batchPriority: number }>();
+  for (let i = 0; i < okBatches.length; i += 1) {
+    const batch = okBatches[i]!;
+    const batchPriority = okBatches.length - i;
+    for (const rawItem of batch.results) {
+      if (!matchesSearchFilters(rawItem, params)) continue;
+      const key = rawItem.chunkId || `${rawItem.kind}:${rawItem.id}`;
+      const existing = deduped.get(key);
+      if (!existing) {
+        deduped.set(key, { item: rawItem, batchPriority });
+      } else if (
+        rawItem.score > existing.item.score ||
+        (rawItem.score === existing.item.score && batchPriority > existing.batchPriority)
+      ) {
+        deduped.set(key, { item: rawItem, batchPriority });
+      }
+    }
+  }
+
+  const merged = [...deduped.values()]
+    .map((entry) => entry.item)
+    .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+  return paginateSearchResults(merged, params);
 }
 
 export function projectFields<T extends Record<string, unknown>>(obj: T, fieldsCsv?: string | null): Record<string, unknown> {

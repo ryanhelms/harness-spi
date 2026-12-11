@@ -1,6 +1,7 @@
 // Authoritative Contract URI Resolver & Pluggable Scheme Handlers for Harness SPI.
 // Enforces that EVERY contract, TCK, and versions retrieval resolves its canonical URI first
 // and fetches directly from that authoritative local (file://, local/*) or remote (https://, domain/.well-known, registry) location.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -26,6 +27,7 @@ import {
   parseContractRef,
 } from './semver.mts';
 import type {
+  ConfiguredCatalogEntry,
   ContractSpecification,
   ContractUriResolution,
   ResolvedContractUri,
@@ -184,55 +186,144 @@ interface RegistrySourceInfo {
   readonly verifyIntegrity: boolean;
 }
 
-function resolvePrimaryRegistrySource(env: NodeJS.ProcessEnv = process.env): RegistrySourceInfo {
+function matchesCatalogScope(scope: string, contractId: string): boolean {
+  const s = String(scope || '').trim();
+  if (!s) return false;
+  if (s === contractId) return true;
+  if (s.endsWith('*')) {
+    return contractId.startsWith(s.slice(0, -1));
+  }
+  return false;
+}
+
+function catalogEntryToSourceInfo(entry: ConfiguredCatalogEntry): RegistrySourceInfo | null {
+  try {
+    const u = new URL(entry.source);
+    return {
+      id: entry.id || 'custom',
+      locationKind: u.protocol === 'file:' ? 'local-mirror' : 'remote-registry',
+      scheme: u.protocol.replace(':', ''),
+      source: entry.source,
+      localDir: u.protocol === 'file:' ? path.dirname(path.dirname(fileURLToPath(entry.source))) : null,
+      authTokenEnv: entry.authTokenEnv || null,
+      verifyIntegrity: entry.verifyIntegrity !== false,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function scopeSpecificityScore(entry: ConfiguredCatalogEntry, contractId: string): number {
+  let best = 0;
+  for (const s of entry.scopes || []) {
+    const trimmed = String(s || '').trim();
+    if (!matchesCatalogScope(trimmed, contractId)) continue;
+    if (trimmed === contractId) best = Math.max(best, 10_000 + trimmed.length);
+    else best = Math.max(best, trimmed.length);
+  }
+  return best;
+}
+
+function resolveRegistrySourcesForContract(
+  contractId: string | null,
+  env: NodeJS.ProcessEnv = process.env,
+): RegistrySourceInfo[] {
   const cfg = readRawSpiConfig(env);
+  const allCatalogs = Array.isArray(cfg.catalogs) ? cfg.catalogs : [];
+  const candidates: RegistrySourceInfo[] = [];
+  const seenSources = new Set<string>();
+  const pushCandidate = (info: RegistrySourceInfo | null): void => {
+    if (!info) return;
+    const key = `${info.id}:${info.source}`;
+    if (seenSources.has(key)) return;
+    seenSources.add(key);
+    candidates.push(info);
+  };
+
+  // 1. Scope-matched catalogs take precedence (exact match or trailing `*` prefix like `@acme/*`).
+  if (contractId) {
+    const scopedMatches = allCatalogs
+      .filter(
+        (c) =>
+          Boolean(c && c.enabled !== false && c.source && Array.isArray(c.scopes) && c.scopes.length > 0) &&
+          c.scopes!.some((s) => matchesCatalogScope(s, contractId)),
+      )
+      .sort(
+        (a, b) =>
+          Number(b.priority ?? 100) - Number(a.priority ?? 100) ||
+          scopeSpecificityScore(b, contractId) - scopeSpecificityScore(a, contractId) ||
+          a.id.localeCompare(b.id),
+      );
+    for (const c of scopedMatches) {
+      pushCandidate(catalogEntryToSourceInfo(c));
+    }
+  }
+
+  // 2. Non-domain-restricted, non-scope-restricted catalogs (env overrides + configured fallbacks by priority).
+  const unscopedPool: Array<{ readonly priority: number; readonly id: string; readonly info: RegistrySourceInfo }> = [];
   if (env.HARNESS_SPI_CATALOG_DIR && String(env.HARNESS_SPI_CATALOG_DIR).trim()) {
     const dir = path.resolve(String(env.HARNESS_SPI_CATALOG_DIR).trim());
-    return {
+    unscopedPool.push({
+      priority: 1000,
       id: 'env-local',
-      locationKind: 'local-mirror',
-      scheme: 'file',
-      source: pathToFileURL(path.join(dir, '.well-known', 'harness-spi.json')).toString(),
-      localDir: dir,
-      verifyIntegrity: true,
-    };
+      info: {
+        id: 'env-local',
+        locationKind: 'local-mirror',
+        scheme: 'file',
+        source: pathToFileURL(path.join(dir, '.well-known', 'harness-spi.json')).toString(),
+        localDir: dir,
+        verifyIntegrity: true,
+      },
+    });
   }
   if (env.HARNESS_SPI_CATALOG_URL && String(env.HARNESS_SPI_CATALOG_URL).trim()) {
     const src = String(env.HARNESS_SPI_CATALOG_URL).trim();
-    const u = new URL(src);
-    return {
-      id: 'env-http',
-      locationKind: u.protocol === 'file:' ? 'local-mirror' : 'remote-registry',
-      scheme: u.protocol.replace(':', ''),
-      source: src,
-      localDir: u.protocol === 'file:' ? path.dirname(path.dirname(fileURLToPath(src))) : null,
-      verifyIntegrity: env.HARNESS_SPI_SKIP_INTEGRITY !== '1',
-    };
+    try {
+      const u = new URL(src);
+      unscopedPool.push({
+        priority: 900,
+        id: 'env-http',
+        info: {
+          id: 'env-http',
+          locationKind: u.protocol === 'file:' ? 'local-mirror' : 'remote-registry',
+          scheme: u.protocol.replace(':', ''),
+          source: src,
+          localDir: u.protocol === 'file:' ? path.dirname(path.dirname(fileURLToPath(src))) : null,
+          verifyIntegrity: env.HARNESS_SPI_SKIP_INTEGRITY !== '1',
+        },
+      });
+    } catch {
+      // ignore invalid URL here; resolved handler check will reject cleanly
+    }
   }
-  const enabledCatalogs = (Array.isArray(cfg.catalogs) ? cfg.catalogs : [])
-    .filter((c) => c && c.enabled !== false && c.source && !Array.isArray(c.domains))
-    .sort((a, b) => Number(b.priority ?? 100) - Number(a.priority ?? 100));
-  if (enabledCatalogs.length > 0) {
-    const top = enabledCatalogs[0]!;
-    const u = new URL(top.source);
-    return {
-      id: top.id || 'custom',
-      locationKind: u.protocol === 'file:' ? 'local-mirror' : 'remote-registry',
-      scheme: u.protocol.replace(':', ''),
-      source: top.source,
-      localDir: u.protocol === 'file:' ? path.dirname(path.dirname(fileURLToPath(top.source))) : null,
-      authTokenEnv: top.authTokenEnv || null,
-      verifyIntegrity: top.verifyIntegrity !== false,
-    };
+
+  for (const c of allCatalogs) {
+    if (!c || c.enabled === false || !c.source) continue;
+    if (Array.isArray(c.domains) && c.domains.length > 0) continue;
+    if (Array.isArray(c.scopes) && c.scopes.length > 0) continue;
+    const info = catalogEntryToSourceInfo(c);
+    if (info) {
+      unscopedPool.push({ priority: Number(c.priority ?? 100), id: info.id, info });
+    }
   }
-  return {
-    id: 'official',
-    locationKind: 'remote-registry',
-    scheme: 'https',
-    source: DEFAULT_CATALOG_URL,
-    localDir: null,
-    verifyIntegrity: true,
-  };
+
+  unscopedPool.sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
+  for (const item of unscopedPool) {
+    pushCandidate(item.info);
+  }
+
+  if (unscopedPool.length === 0) {
+    pushCandidate({
+      id: 'official',
+      locationKind: 'remote-registry',
+      scheme: 'https',
+      source: DEFAULT_CATALOG_URL,
+      localDir: null,
+      verifyIntegrity: true,
+    });
+  }
+
+  return candidates;
 }
 
 function resolveDomainOverride(
@@ -315,16 +406,123 @@ function uriCacheKey(urlStr: string, env: NodeJS.ProcessEnv): { readonly file: s
   return { file, meta: `${file}.meta.json` };
 }
 
+interface WellKnownJwk {
+  readonly kid?: string;
+  readonly kty: string;
+  readonly crv: string;
+  readonly alg?: string;
+  readonly use?: string;
+  readonly x: string;
+}
+
+interface WellKnownManifestWithJwks {
+  readonly jwks?: {
+    readonly keys?: readonly WellKnownJwk[];
+  };
+}
+
+interface IntegritySignatureFile {
+  readonly spiVersion?: string;
+  readonly kid?: string;
+  readonly alg?: string;
+  readonly target?: string;
+  readonly payloadSha256?: string;
+  readonly signature?: string;
+  readonly sig?: string;
+  readonly signedAt?: string;
+}
+
+interface ImmutableContractPathParts {
+  readonly slug: string;
+  readonly version: string;
+  readonly artifact: 'contract' | 'tck';
+}
+
+function parseImmutableContractPath(pathname: string): ImmutableContractPathParts | null {
+  const m = pathname.match(/^\/v0\.1\/contracts\/([^/]+)\/([^/]+)\/(contract|tck)\.json$/);
+  if (!m) return null;
+  return {
+    slug: decodeURIComponent(m[1]!),
+    version: decodeURIComponent(m[2]!),
+    artifact: m[3] as 'contract' | 'tck',
+  };
+}
+
+function verifyIntegrityManifestSignature(
+  integrityRaw: string,
+  wellKnown: WellKnownManifestWithJwks | null,
+  sigData: IntegritySignatureFile | null,
+): { readonly ok: true } | { readonly ok: false; readonly error: string } {
+  const keys = wellKnown?.jwks?.keys;
+  if (!Array.isArray(keys) || keys.length === 0 || !sigData) {
+    return { ok: true };
+  }
+  if (sigData.payloadSha256 && sha256Hex(integrityRaw) !== sigData.payloadSha256) {
+    return { ok: false, error: 'Integrity manifest signature payloadSha256 mismatch' };
+  }
+  const matchingJwk = sigData.kid ? keys.find((k) => k.kid === sigData.kid) : keys[0];
+  if (!matchingJwk) {
+    return { ok: false, error: `No matching public JWK found for kid "${sigData.kid || 'unknown'}"` };
+  }
+  const sigB64 = sigData.signature || sigData.sig;
+  if (!sigB64 || typeof sigB64 !== 'string') {
+    return { ok: false, error: 'Missing Ed25519 signature in /v0.1/integrity.sig.json' };
+  }
+  try {
+    const publicKey = crypto.createPublicKey({
+      key: { kty: matchingJwk.kty, crv: matchingJwk.crv, x: matchingJwk.x },
+      format: 'jwk',
+    });
+    const verified = crypto.verify(
+      null,
+      Buffer.from(integrityRaw, 'utf8'),
+      publicKey,
+      Buffer.from(sigB64, 'base64url'),
+    );
+    if (!verified) {
+      return { ok: false, error: 'Ed25519 signature verification failed for /v0.1/integrity.json' };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Ed25519 signature verification error: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+function checkVersionManifestSha(
+  versionsJson: { readonly versions?: readonly ContractVersionEntry[] } | null | undefined,
+  version: string,
+  artifact: 'contract' | 'tck',
+  actualSha: string,
+  uriLabel: string,
+): { readonly ok: true } | { readonly ok: false; readonly error: string } {
+  const entry = versionsJson?.versions?.find((v) => v.version === version);
+  const expected = artifact === 'contract' ? entry?.contractSha256 : entry?.tckSha256;
+  if (expected && expected !== actualSha) {
+    return {
+      ok: false,
+      error: `SHA-256 integrity mismatch against versions.json for ${uriLabel} (expected ${expected}, got ${actualSha})`,
+    };
+  }
+  return { ok: true };
+}
+
 export async function fetchJsonFromResolvedLocation<T = unknown>(
   uri: string | null | undefined,
   {
     integrityUri = null,
+    wellKnownUri = null,
+    versionsUri = null,
     verifyIntegrity = true,
     authTokenEnv = null,
     query = null,
     env = process.env,
   }: {
     readonly integrityUri?: string | null;
+    readonly wellKnownUri?: string | null;
+    readonly versionsUri?: string | null;
     readonly verifyIntegrity?: boolean;
     readonly authTokenEnv?: string | null;
     readonly query?: Record<string, string | number | null | undefined> | null;
@@ -340,19 +538,84 @@ export async function fetchJsonFromResolvedLocation<T = unknown>(
     }
     const raw = fs.readFileSync(abs, 'utf8');
     const actualSha = sha256Hex(raw);
-    if (verifyIntegrity && integrityUri && integrityUri.startsWith('file://')) {
-      const intPath = fileURLToPath(integrityUri);
-      const intMap = readJsonSafe<{ files?: Record<string, string> } | null>(intPath, null)?.files;
-      if (intMap) {
-        const rootDir = path.dirname(path.dirname(intPath));
-        const rel = `/${path.relative(rootDir, abs).split(path.sep).join('/')}`;
-        if (intMap[rel] && intMap[rel] !== actualSha) {
-          return {
-            ok: false,
-            code: 'INTEGRITY_MISMATCH',
-            resolvedUri: uri,
-            error: `SHA-256 integrity mismatch for ${uri}`,
-          };
+    if (verifyIntegrity) {
+      let verifiedByIntegrity = false;
+      if (integrityUri && integrityUri.startsWith('file://')) {
+        const intPath = fileURLToPath(integrityUri);
+        if (fs.existsSync(intPath)) {
+          const intRaw = fs.readFileSync(intPath, 'utf8');
+          const rootDir = path.dirname(path.dirname(intPath));
+          const wkPath =
+            wellKnownUri && wellKnownUri.startsWith('file://')
+              ? fileURLToPath(wellKnownUri)
+              : path.join(rootDir, '.well-known', 'harness-spi.json');
+          const sigPath = path.join(path.dirname(intPath), 'integrity.sig.json');
+          if (fs.existsSync(wkPath) && fs.existsSync(sigPath)) {
+            const wk = readJsonSafe<WellKnownManifestWithJwks | null>(wkPath, null);
+            const sig = readJsonSafe<IntegritySignatureFile | null>(sigPath, null);
+            if (wk?.jwks?.keys && wk.jwks.keys.length > 0) {
+              if (!sig) {
+                return {
+                  ok: false,
+                  code: 'INTEGRITY_MISMATCH',
+                  resolvedUri: uri,
+                  error: `Unreadable integrity signature at ${sigPath}`,
+                };
+              }
+              const sigCheck = verifyIntegrityManifestSignature(intRaw, wk, sig);
+              if (!sigCheck.ok) {
+                return {
+                  ok: false,
+                  code: 'INTEGRITY_MISMATCH',
+                  resolvedUri: uri,
+                  error: sigCheck.error,
+                };
+              }
+            }
+          }
+          let intMap: Record<string, string> | undefined;
+          try {
+            intMap = (JSON.parse(intRaw) as { files?: Record<string, string> })?.files;
+          } catch {
+            return {
+              ok: false,
+              code: 'INTEGRITY_MISMATCH',
+              resolvedUri: uri,
+              error: `Invalid integrity manifest JSON at ${intPath}`,
+            };
+          }
+          if (intMap) {
+            const rel = `/${path.relative(rootDir, abs).split(path.sep).join('/')}`;
+            if (intMap[rel]) {
+              verifiedByIntegrity = true;
+              if (intMap[rel] !== actualSha) {
+                return {
+                  ok: false,
+                  code: 'INTEGRITY_MISMATCH',
+                  resolvedUri: uri,
+                  error: `SHA-256 integrity mismatch for ${uri}`,
+                };
+              }
+            }
+          }
+        }
+      }
+      if (!verifiedByIntegrity && versionsUri && versionsUri.startsWith('file://')) {
+        const baseName = path.basename(abs);
+        if (baseName === 'contract.json' || baseName === 'tck.json') {
+          const ver = path.basename(path.dirname(abs));
+          const vPath = fileURLToPath(versionsUri);
+          const vJson = readJsonSafe<{ versions?: readonly ContractVersionEntry[] } | null>(vPath, null);
+          const vCheck = checkVersionManifestSha(
+            vJson,
+            ver,
+            baseName === 'contract.json' ? 'contract' : 'tck',
+            actualSha,
+            uri,
+          );
+          if (!vCheck.ok) {
+            return { ok: false, code: 'INTEGRITY_MISMATCH', resolvedUri: uri, error: vCheck.error };
+          }
         }
       }
     }
@@ -423,23 +686,120 @@ export async function fetchJsonFromResolvedLocation<T = unknown>(
     const raw = await resp.text();
     const actualSha = sha256Hex(raw);
 
-    if (verifyIntegrity && !query && integrityUri && integrityUri.startsWith('http')) {
+    if (verifyIntegrity && !query) {
+      const effectiveIntegrityUri =
+        integrityUri && integrityUri.startsWith('http') ? integrityUri : `${targetUrl.origin}/v0.1/integrity.json`;
+      const effectiveWellKnownUri =
+        wellKnownUri && wellKnownUri.startsWith('http')
+          ? wellKnownUri
+          : `${targetUrl.origin}/.well-known/harness-spi.json`;
+      const effectiveSigUri = effectiveIntegrityUri.replace(/integrity\.json$/, 'integrity.sig.json');
+      const authHeaders: Record<string, string> = { accept: 'application/json' };
+      if (authTokenEnv && env[authTokenEnv]) {
+        authHeaders.authorization = `Bearer ${String(env[authTokenEnv]).trim()}`;
+      }
+
+      let verifiedByIntegrity = false;
       try {
-        const iResp = await fetch(integrityUri, { signal: AbortSignal.timeout(3000) });
+        const iResp = await fetch(effectiveIntegrityUri, { headers: authHeaders, signal: AbortSignal.timeout(3000) });
         if (iResp.ok) {
-          const iJson = (await iResp.json()) as { files?: Record<string, string> };
-          const expected = iJson?.files?.[targetUrl.pathname];
-          if (expected && expected !== actualSha) {
+          const intRaw = await iResp.text();
+          // Verify Ed25519 signature if /.well-known/harness-spi.json provides jwks AND /v0.1/integrity.sig.json exists.
+          let wkManifest: WellKnownManifestWithJwks | null = null;
+          let sigPayload: IntegritySignatureFile | null = null;
+          let sigPresent = false;
+          let sigParseError = false;
+          try {
+            const [wkResp, sigResp] = await Promise.all([
+              fetch(effectiveWellKnownUri, { headers: authHeaders, signal: AbortSignal.timeout(3000) }),
+              fetch(effectiveSigUri, { headers: authHeaders, signal: AbortSignal.timeout(3000) }),
+            ]);
+            if (wkResp.ok) {
+              wkManifest = (await wkResp.json()) as WellKnownManifestWithJwks;
+            }
+            if (sigResp.ok) {
+              sigPresent = true;
+              try {
+                sigPayload = (await sigResp.json()) as IntegritySignatureFile;
+              } catch {
+                sigParseError = true;
+              }
+            }
+          } catch {
+            // well-known or signature endpoint unreachable
+          }
+          if (wkManifest?.jwks?.keys && wkManifest.jwks.keys.length > 0 && sigPresent) {
+            if (sigParseError || !sigPayload) {
+              return {
+                ok: false,
+                code: 'INTEGRITY_MISMATCH',
+                resolvedUri: targetUrl.toString(),
+                error: `Invalid integrity signature JSON at ${effectiveSigUri}`,
+              };
+            }
+            const sigCheck = verifyIntegrityManifestSignature(intRaw, wkManifest, sigPayload);
+            if (!sigCheck.ok) {
+              return {
+                ok: false,
+                code: 'INTEGRITY_MISMATCH',
+                resolvedUri: targetUrl.toString(),
+                error: sigCheck.error,
+              };
+            }
+          }
+          let iJson: { files?: Record<string, string> };
+          try {
+            iJson = JSON.parse(intRaw) as { files?: Record<string, string> };
+          } catch {
             return {
               ok: false,
               code: 'INTEGRITY_MISMATCH',
               resolvedUri: targetUrl.toString(),
-              error: `SHA-256 integrity mismatch for ${targetUrl.toString()} (expected ${expected}, got ${actualSha})`,
+              error: `Invalid integrity manifest JSON at ${effectiveIntegrityUri}`,
             };
+          }
+          const expected = iJson?.files?.[targetUrl.pathname];
+          if (expected) {
+            verifiedByIntegrity = true;
+            if (expected !== actualSha) {
+              return {
+                ok: false,
+                code: 'INTEGRITY_MISMATCH',
+                resolvedUri: targetUrl.toString(),
+                error: `SHA-256 integrity mismatch for ${targetUrl.toString()} (expected ${expected}, got ${actualSha})`,
+              };
+            }
           }
         }
       } catch {
         // origin may not publish /v0.1/integrity.json
+      }
+
+      if (!verifiedByIntegrity) {
+        const imm = parseImmutableContractPath(targetUrl.pathname);
+        if (imm) {
+          const effectiveVersionsUri =
+            versionsUri && versionsUri.startsWith('http')
+              ? versionsUri
+              : `${targetUrl.origin}/v0.1/contracts/${encodeURIComponent(imm.slug)}/versions.json`;
+          try {
+            const vResp = await fetch(effectiveVersionsUri, { headers: authHeaders, signal: AbortSignal.timeout(3000) });
+            if (vResp.ok) {
+              const vJson = (await vResp.json()) as { versions?: readonly ContractVersionEntry[] };
+              const vCheck = checkVersionManifestSha(vJson, imm.version, imm.artifact, actualSha, targetUrl.toString());
+              if (!vCheck.ok) {
+                return {
+                  ok: false,
+                  code: 'INTEGRITY_MISMATCH',
+                  resolvedUri: targetUrl.toString(),
+                  error: vCheck.error,
+                };
+              }
+            }
+          } catch {
+            // versions.json unavailable
+          }
+        }
       }
     }
 
@@ -743,12 +1103,13 @@ export class RegistryUriHandler extends SpiUriSchemeHandler {
     return info !== null && (info.ns.tier === 'core' || info.ns.tier === 'org');
   }
 
-  override resolve(raw: string, ctx: UriResolveContext): ContractUriResolution {
+  resolveCandidates(raw: string, ctx: UriResolveContext): ContractUriResolution[] {
     const info = normalizeSpiContractRef(raw);
-    if (!info) return { ok: false, error: `Invalid registry contract ref: "${raw}"` };
+    if (!info) return [{ ok: false, error: `Invalid registry contract ref: "${raw}"` }];
     const targetVersion = ctx.version || info.parsedRef.contractVersion || null;
     const targetRange = ctx.range || (!targetVersion ? info.parsedRef.contractRange : null) || null;
-    const reg = resolvePrimaryRegistrySource(ctx.env);
+    const sources = resolveRegistrySourcesForContract(info.contractId, ctx.env);
+    const candidateIds = sources.map((s) => s.id);
     const relContract = targetVersion
       ? `/v0.1/contracts/${info.slug}/${targetVersion}/contract.json`
       : `/v0.1/contracts/${info.slug}.json`;
@@ -757,59 +1118,74 @@ export class RegistryUriHandler extends SpiUriSchemeHandler {
       : `/v0.1/tck/${info.slug}.tck.json`;
     const relVersions = `/v0.1/contracts/${info.slug}/versions.json`;
 
-    if (reg.scheme === 'file' && reg.localDir) {
-      const cPath = path.join(reg.localDir, relContract.replace(/^\/+/, ''));
-      const tPath = path.join(reg.localDir, relTck.replace(/^\/+/, ''));
-      const vPath = path.join(reg.localDir, relVersions.replace(/^\/+/, ''));
-      return {
+    const out: ContractUriResolution[] = [];
+    for (const reg of sources) {
+      if (reg.scheme === 'file' && reg.localDir) {
+        const cPath = path.join(reg.localDir, relContract.replace(/^\/+/, ''));
+        const tPath = path.join(reg.localDir, relTck.replace(/^\/+/, ''));
+        const vPath = path.join(reg.localDir, relVersions.replace(/^\/+/, ''));
+        out.push({
+          ok: true,
+          input: raw,
+          normalizedRef: info.ns.tier === 'core' ? `spi://core/${info.contractId}` : `spi://${info.contractId}`,
+          locationKind: 'local-mirror',
+          scheme: 'file',
+          authority: reg.id,
+          contractId: info.contractId,
+          slug: info.slug,
+          namespace: info.ns,
+          requestedVersion: targetVersion,
+          requestedRange: targetRange,
+          resolvedContractUri: pathToFileURL(cPath).toString(),
+          resolvedTckUri: pathToFileURL(tPath).toString(),
+          resolvedVersionsUri: pathToFileURL(vPath).toString(),
+          localContractPath: cPath,
+          localTckPath: tPath,
+          localVersionsPath: vPath,
+          localDir: reg.localDir,
+          wellKnownUri: reg.source,
+          integrityUri: pathToFileURL(path.join(reg.localDir, 'v0.1', 'integrity.json')).toString(),
+          verifyIntegrity: reg.verifyIntegrity,
+          candidateCatalogs: candidateIds,
+        });
+        continue;
+      }
+
+      const norm = normalizeOriginOrWellKnown(reg.source);
+      const remoteCheck = isAllowedRemoteUrl(norm.wellKnownUri);
+      if (!remoteCheck.ok) {
+        out.push({ ok: false, code: 'PERMISSION_DENIED', error: remoteCheck.reason });
+        continue;
+      }
+
+      out.push({
         ok: true,
         input: raw,
         normalizedRef: info.ns.tier === 'core' ? `spi://core/${info.contractId}` : `spi://${info.contractId}`,
-        locationKind: 'local-mirror',
-        scheme: 'file',
-        authority: reg.id,
+        locationKind: reg.locationKind,
+        scheme: norm.scheme,
+        authority: new URL(norm.origin!).host,
         contractId: info.contractId,
         slug: info.slug,
         namespace: info.ns,
         requestedVersion: targetVersion,
         requestedRange: targetRange,
-        resolvedContractUri: pathToFileURL(cPath).toString(),
-        resolvedTckUri: pathToFileURL(tPath).toString(),
-        resolvedVersionsUri: pathToFileURL(vPath).toString(),
-        localContractPath: cPath,
-        localTckPath: tPath,
-        localVersionsPath: vPath,
-        localDir: reg.localDir,
-        wellKnownUri: reg.source,
-        integrityUri: pathToFileURL(path.join(reg.localDir, 'v0.1', 'integrity.json')).toString(),
+        resolvedContractUri: `${norm.origin}${relContract}`,
+        resolvedTckUri: `${norm.origin}${relTck}`,
+        resolvedVersionsUri: `${norm.origin}${relVersions}`,
+        wellKnownUri: norm.wellKnownUri,
+        integrityUri: `${norm.origin}/v0.1/integrity.json`,
+        authTokenEnv: reg.authTokenEnv || null,
         verifyIntegrity: reg.verifyIntegrity,
-      };
+        candidateCatalogs: candidateIds,
+      });
     }
+    return out;
+  }
 
-    const norm = normalizeOriginOrWellKnown(reg.source);
-    const remoteCheck = isAllowedRemoteUrl(norm.wellKnownUri);
-    if (!remoteCheck.ok) return { ok: false, code: 'PERMISSION_DENIED', error: remoteCheck.reason };
-
-    return {
-      ok: true,
-      input: raw,
-      normalizedRef: info.ns.tier === 'core' ? `spi://core/${info.contractId}` : `spi://${info.contractId}`,
-      locationKind: reg.locationKind,
-      scheme: norm.scheme,
-      authority: new URL(norm.origin!).host,
-      contractId: info.contractId,
-      slug: info.slug,
-      namespace: info.ns,
-      requestedVersion: targetVersion,
-      requestedRange: targetRange,
-      resolvedContractUri: `${norm.origin}${relContract}`,
-      resolvedTckUri: `${norm.origin}${relTck}`,
-      resolvedVersionsUri: `${norm.origin}${relVersions}`,
-      wellKnownUri: norm.wellKnownUri,
-      integrityUri: `${norm.origin}/v0.1/integrity.json`,
-      authTokenEnv: reg.authTokenEnv || null,
-      verifyIntegrity: reg.verifyIntegrity,
-    };
+  override resolve(raw: string, ctx: UriResolveContext): ContractUriResolution {
+    const candidates = this.resolveCandidates(raw, ctx);
+    return candidates[0] ?? { ok: false, error: `No registry source available for "${raw}"` };
   }
 }
 
@@ -870,12 +1246,39 @@ export class ContractUriResolver {
     return handler.resolve(raw, ctx);
   }
 
+  private resolveCandidatesForInput(
+    refOrUri: string,
+    { version = null, range = null, env = this.env, cwd = this.defaultCwd }: { readonly version?: string | null; readonly range?: string | null; readonly env?: NodeJS.ProcessEnv; readonly cwd?: string } = {},
+  ): { readonly handler: SpiUriSchemeHandler | null; readonly candidates: ContractUriResolution[] } {
+    const raw = String(refOrUri || '').trim();
+    if (!raw) return { handler: null, candidates: [{ ok: false, error: 'Missing contract ID or URI' }] };
+    const ctx: UriResolveContext = { version, range, env, cwd };
+    const handler = this.findHandler(raw, ctx);
+    if (!handler) {
+      return {
+        handler: null,
+        candidates: [
+          {
+            ok: false,
+            error: `Invalid contract ID or URI: "${raw}". Use <id>@<epoch>, @<org>/<id>@<epoch>, <domain>/<id>@<epoch>, local/<id>@<epoch>, spi://..., https://..., or file://...`,
+          },
+        ],
+      };
+    }
+    if (handler instanceof RegistryUriHandler) {
+      return { handler, candidates: handler.resolveCandidates(raw, ctx) };
+    }
+    return { handler, candidates: [handler.resolve(raw, ctx)] };
+  }
+
   private async fetchViaHandler<T>(
     handler: SpiUriSchemeHandler | null,
     resolved: ResolvedContractUri,
     uri: string | null,
     opts: {
       readonly integrityUri?: string | null;
+      readonly wellKnownUri?: string | null;
+      readonly versionsUri?: string | null;
       readonly verifyIntegrity?: boolean;
       readonly authTokenEnv?: string | null;
       readonly query?: Record<string, string | number | null | undefined> | null;
@@ -893,11 +1296,11 @@ export class ContractUriResolver {
     refOrUri: string,
     { env = this.env, cwd = this.defaultCwd }: { readonly env?: NodeJS.ProcessEnv; readonly cwd?: string } = {},
   ): Promise<FetchVersionsResult> {
-    const raw = String(refOrUri || '').trim();
-    const ctx: UriResolveContext = { version: null, range: null, env, cwd };
-    const handler = this.findHandler(raw, ctx);
-    const resolved = this.resolve(refOrUri, { env, cwd });
-    if (!resolved.ok) return resolved;
+    const { handler, candidates } = this.resolveCandidatesForInput(refOrUri, { env, cwd });
+    const first = candidates[0];
+    if (!first) return { ok: false, error: `Cannot resolve "${refOrUri}"` };
+    if (!first.ok) return first;
+    const resolved = first;
 
     if (resolved.locationKind === 'local-registry') {
       if (resolved.localVersionsPath && fs.existsSync(resolved.localVersionsPath)) {
@@ -969,21 +1372,37 @@ export class ContractUriResolver {
       };
     }
 
-    if (!resolved.resolvedVersionsUri) {
-      return { ok: false, error: `Cannot derive versions endpoint for URI "${refOrUri}"` };
+    let firstFailure: FetchVersionsResult | null = null;
+    for (const candidate of candidates) {
+      if (!candidate.ok) {
+        if (candidate.code === 'PERMISSION_DENIED') return candidate;
+        firstFailure ??= candidate;
+        continue;
+      }
+      if (!candidate.resolvedVersionsUri) {
+        firstFailure ??= { ok: false, error: `Cannot derive versions endpoint for URI "${refOrUri}"` };
+        continue;
+      }
+      const res = await this.fetchViaHandler<Record<string, unknown>>(handler, candidate, candidate.resolvedVersionsUri, {
+        integrityUri: candidate.integrityUri,
+        wellKnownUri: candidate.wellKnownUri,
+        verifyIntegrity: false,
+        authTokenEnv: candidate.authTokenEnv,
+        env,
+      });
+      if (res.ok) {
+        return {
+          ok: true,
+          ...(res.data as Partial<FetchVersionsResult>),
+          meta: { ...res.meta, locationKind: candidate.locationKind, authority: candidate.authority },
+        };
+      }
+      if (res.code === 'INTEGRITY_MISMATCH' || res.code === 'PERMISSION_DENIED') {
+        return { ...res, resolution: candidate };
+      }
+      firstFailure ??= { ...res, resolution: candidate };
     }
-    const res = await this.fetchViaHandler<Record<string, unknown>>(handler, resolved, resolved.resolvedVersionsUri, {
-      integrityUri: resolved.integrityUri,
-      verifyIntegrity: false,
-      authTokenEnv: resolved.authTokenEnv,
-      env,
-    });
-    if (!res.ok) return { ...res, resolution: resolved };
-    return {
-      ok: true,
-      ...(res.data as Partial<FetchVersionsResult>),
-      meta: { ...res.meta, locationKind: resolved.locationKind, authority: resolved.authority },
-    };
+    return firstFailure ?? { ok: false, error: `Cannot derive versions endpoint for URI "${refOrUri}"` };
   }
 
   async fetchContract(
@@ -1002,94 +1421,117 @@ export class ContractUriResolver {
       readonly cwd?: string;
     } = {},
   ): Promise<FetchContractResult> {
-    const raw = String(refOrUri || '').trim();
-    const ctx: UriResolveContext = { version, range, env, cwd };
-    let handler = this.findHandler(raw, ctx);
-    let resolved = this.resolve(refOrUri, { version, range, env, cwd });
-    if (!resolved.ok) return resolved;
+    const initial = this.resolveCandidatesForInput(refOrUri, { version, range, env, cwd });
+    let handler = initial.handler;
+    const first = initial.candidates[0];
+    if (!first) return { ok: false, error: `Cannot resolve "${refOrUri}"` };
+    if (!first.ok) return first;
 
-    if (resolved.locationKind === 'remote-domain' && resolved.wellKnownUri && !resolved.requestedVersion && !resolved.requestedRange) {
-      const wk = await fetchJsonFromResolvedLocation<{ endpoints?: { contracts?: string } }>(resolved.wellKnownUri, {
-        verifyIntegrity: false,
-        authTokenEnv: resolved.authTokenEnv,
-        env,
-      });
-      if (wk.ok && wk.data?.endpoints?.contracts) {
-        const origin = new URL(resolved.wellKnownUri).origin;
-        const idxUri = new URL(wk.data.endpoints.contracts, origin).toString();
-        const idx = await fetchJsonFromResolvedLocation<{ items?: Array<{ id: string; url?: string }> }>(idxUri, {
-          integrityUri: resolved.integrityUri,
-          verifyIntegrity: resolved.verifyIntegrity,
-          authTokenEnv: resolved.authTokenEnv,
-          env,
-        });
-        if (idx.ok && Array.isArray(idx.data?.items)) {
-          const targetContractId = resolved.contractId;
-          const match = idx.data.items.find((it) => it.id === targetContractId);
-          if (match?.url) {
-            resolved = { ...resolved, resolvedContractUri: new URL(match.url, origin).toString() };
-          }
-        }
-      }
-    }
-
-    if (!resolved.requestedVersion && resolved.requestedRange) {
-      const vers = await this.fetchVersions(resolved.contractId || refOrUri, { env, cwd });
+    let candidatesToTry = initial.candidates;
+    if (!first.requestedVersion && first.requestedRange) {
+      const vers = await this.fetchVersions(first.contractId || refOrUri, { env, cwd });
       if (vers.ok && Array.isArray(vers.versions)) {
         const list = vers.versions
           .map((v) => (typeof v === 'string' ? v : v.version))
           .filter((x): x is string => Boolean(x));
-        const best = maxSatisfying(list, resolved.requestedRange);
+        const best = maxSatisfying(list, first.requestedRange);
         if (!best) {
           return {
             ok: false,
-            resolvedUri: resolved.resolvedVersionsUri,
-            error: `No published revision of "${resolved.contractId}" satisfies SemVer range "${resolved.requestedRange}" (available: ${list.join(', ') || 'none'})`,
+            resolvedUri: first.resolvedVersionsUri,
+            error: `No published revision of "${first.contractId}" satisfies SemVer range "${first.requestedRange}" (available: ${list.join(', ') || 'none'})`,
           };
         }
-        const pinned = this.resolve(resolved.contractId || refOrUri, { version: best, env, cwd });
-        if (pinned.ok) {
-          resolved = pinned;
-          handler = this.findHandler(resolved.contractId || refOrUri, { version: best, range: null, env, cwd });
+        const pinned = this.resolveCandidatesForInput(first.contractId || refOrUri, { version: best, env, cwd });
+        handler = pinned.handler;
+        candidatesToTry = pinned.candidates;
+      }
+    }
+
+    let firstFailure: FetchContractResult | null = null;
+    for (const cand of candidatesToTry) {
+      if (!cand.ok) {
+        if (cand.code === 'PERMISSION_DENIED') return cand;
+        firstFailure ??= cand;
+        continue;
+      }
+      let resolved = cand;
+
+      if (resolved.locationKind === 'remote-domain' && resolved.wellKnownUri && !resolved.requestedVersion && !resolved.requestedRange) {
+        const wk = await fetchJsonFromResolvedLocation<{ endpoints?: { contracts?: string } }>(resolved.wellKnownUri, {
+          verifyIntegrity: false,
+          authTokenEnv: resolved.authTokenEnv,
+          env,
+        });
+        if (wk.ok && wk.data?.endpoints?.contracts) {
+          const origin = new URL(resolved.wellKnownUri).origin;
+          const idxUri = new URL(wk.data.endpoints.contracts, origin).toString();
+          const idx = await fetchJsonFromResolvedLocation<{ items?: Array<{ id: string; url?: string }> }>(idxUri, {
+            integrityUri: resolved.integrityUri,
+            wellKnownUri: resolved.wellKnownUri,
+            verifyIntegrity: resolved.verifyIntegrity,
+            authTokenEnv: resolved.authTokenEnv,
+            env,
+          });
+          if (!idx.ok && idx.code === 'INTEGRITY_MISMATCH') {
+            return { ...idx, resolution: resolved };
+          }
+          if (idx.ok && Array.isArray(idx.data?.items)) {
+            const targetContractId = resolved.contractId;
+            const match = idx.data.items.find((it) => it.id === targetContractId);
+            if (match?.url) {
+              resolved = { ...resolved, resolvedContractUri: new URL(match.url, origin).toString() };
+            }
+          }
         }
       }
-    }
 
-    const fetched = await this.fetchViaHandler<ContractSpecification>(handler, resolved, resolved.resolvedContractUri, {
-      integrityUri: resolved.integrityUri,
-      verifyIntegrity: resolved.verifyIntegrity !== false,
-      authTokenEnv: resolved.authTokenEnv,
-      query: fields ? { fields } : null,
-      env,
-    });
-    if (!fetched.ok) return { ...fetched, resolution: resolved };
-
-    let contract: ContractSpecification = fetched.data;
-    if (fields && resolved.scheme === 'file') {
-      const want = String(fields)
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const out: Record<string, unknown> = {};
-      if (contract.id !== undefined) out.id = contract.id;
-      if (contract.spiVersion !== undefined) out.spiVersion = contract.spiVersion;
-      for (const f of want) {
-        if (Object.prototype.hasOwnProperty.call(contract, f)) out[f] = (contract as Record<string, unknown>)[f];
+      const fetched = await this.fetchViaHandler<ContractSpecification>(handler, resolved, resolved.resolvedContractUri, {
+        integrityUri: resolved.integrityUri,
+        wellKnownUri: resolved.wellKnownUri,
+        versionsUri: resolved.resolvedVersionsUri,
+        verifyIntegrity: resolved.verifyIntegrity !== false,
+        authTokenEnv: resolved.authTokenEnv,
+        query: fields ? { fields } : null,
+        env,
+      });
+      if (!fetched.ok) {
+        if (fetched.code === 'INTEGRITY_MISMATCH' || fetched.code === 'PERMISSION_DENIED') {
+          return { ...fetched, resolution: resolved };
+        }
+        firstFailure ??= { ...fetched, resolution: resolved };
+        continue;
       }
-      contract = out as ContractSpecification;
+
+      let contract: ContractSpecification = fetched.data;
+      if (fields && resolved.scheme === 'file') {
+        const want = String(fields)
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const out: Record<string, unknown> = {};
+        if (contract.id !== undefined) out.id = contract.id;
+        if (contract.spiVersion !== undefined) out.spiVersion = contract.spiVersion;
+        for (const f of want) {
+          if (Object.prototype.hasOwnProperty.call(contract, f)) out[f] = (contract as Record<string, unknown>)[f];
+        }
+        contract = out as ContractSpecification;
+      }
+
+      return {
+        ok: true,
+        contract,
+        meta: {
+          ...fetched.meta,
+          locationKind: resolved.locationKind,
+          authority: resolved.authority,
+          resolvedVersion: resolved.requestedVersion || contract?.version || null,
+          wellKnownUri: resolved.wellKnownUri || null,
+        },
+      };
     }
 
-    return {
-      ok: true,
-      contract,
-      meta: {
-        ...fetched.meta,
-        locationKind: resolved.locationKind,
-        authority: resolved.authority,
-        resolvedVersion: resolved.requestedVersion || contract?.version || null,
-        wellKnownUri: resolved.wellKnownUri || null,
-      },
-    };
+    return firstFailure ?? { ok: false, error: `Failed to fetch contract "${refOrUri}"` };
   }
 
   async fetchTck(
@@ -1100,40 +1542,54 @@ export class ContractUriResolver {
       cwd = this.defaultCwd,
     }: { readonly version?: string | null; readonly env?: NodeJS.ProcessEnv; readonly cwd?: string } = {},
   ): Promise<FetchTckResult> {
-    const raw = String(refOrUri || '').trim();
-    const handler = this.findHandler(raw, { version, range: null, env, cwd });
-    const resolved = this.resolve(refOrUri, { version, env, cwd });
-    if (!resolved.ok) return resolved;
+    const { handler, candidates } = this.resolveCandidatesForInput(refOrUri, { version, env, cwd });
+    const first = candidates[0];
+    if (!first) return { ok: false, error: `Cannot resolve "${refOrUri}"` };
+    if (!first.ok) return first;
 
-    if (resolved.resolvedTckUri) {
-      const pinned = await this.fetchViaHandler<TckSuite>(handler, resolved, resolved.resolvedTckUri, {
-        integrityUri: resolved.integrityUri,
-        verifyIntegrity: resolved.verifyIntegrity !== false,
-        authTokenEnv: resolved.authTokenEnv,
-        env,
-      });
-      if (pinned.ok) {
-        return {
-          ok: true,
-          suite: pinned.data,
-          meta: {
-            ...pinned.meta,
-            url: resolved.resolvedTckUri.startsWith('http') ? new URL(resolved.resolvedTckUri).pathname : resolved.resolvedTckUri,
-            locationKind: resolved.locationKind,
-            authority: resolved.authority,
-            pinnedVersion: resolved.requestedVersion || pinned.data?.version || null,
-            fallbackFloating: false,
-          },
-        };
+    let firstFailure: FetchTckResult | null = null;
+    for (const resolved of candidates) {
+      if (!resolved.ok) {
+        if (resolved.code === 'PERMISSION_DENIED') return resolved;
+        firstFailure ??= resolved;
+        continue;
       }
-      if (pinned.code === 'INTEGRITY_MISMATCH' || pinned.code === 'PERMISSION_DENIED') return pinned;
+      if (resolved.resolvedTckUri) {
+        const pinned = await this.fetchViaHandler<TckSuite>(handler, resolved, resolved.resolvedTckUri, {
+          integrityUri: resolved.integrityUri,
+          wellKnownUri: resolved.wellKnownUri,
+          versionsUri: resolved.resolvedVersionsUri,
+          verifyIntegrity: resolved.verifyIntegrity !== false,
+          authTokenEnv: resolved.authTokenEnv,
+          env,
+        });
+        if (pinned.ok) {
+          return {
+            ok: true,
+            suite: pinned.data,
+            meta: {
+              ...pinned.meta,
+              url: resolved.resolvedTckUri.startsWith('http') ? new URL(resolved.resolvedTckUri).pathname : resolved.resolvedTckUri,
+              locationKind: resolved.locationKind,
+              authority: resolved.authority,
+              pinnedVersion: resolved.requestedVersion || pinned.data?.version || null,
+              fallbackFloating: false,
+            },
+          };
+        }
+        if (pinned.code === 'INTEGRITY_MISMATCH' || pinned.code === 'PERMISSION_DENIED') return pinned;
+        firstFailure ??= pinned;
+      }
     }
 
-    if (resolved.requestedVersion && resolved.contractId) {
-      const floating = this.resolve(resolved.contractId, { env, cwd });
-      if (floating.ok && floating.resolvedTckUri && floating.resolvedTckUri !== resolved.resolvedTckUri) {
-        const res = await this.fetchViaHandler<TckSuite>(handler, floating, floating.resolvedTckUri, {
+    if (first.requestedVersion && first.contractId) {
+      const floatingSet = this.resolveCandidatesForInput(first.contractId, { env, cwd });
+      for (const floating of floatingSet.candidates) {
+        if (!floating.ok || !floating.resolvedTckUri || floating.resolvedTckUri === first.resolvedTckUri) continue;
+        const res = await this.fetchViaHandler<TckSuite>(floatingSet.handler, floating, floating.resolvedTckUri, {
           integrityUri: floating.integrityUri,
+          wellKnownUri: floating.wellKnownUri,
+          versionsUri: floating.resolvedVersionsUri,
           verifyIntegrity: floating.verifyIntegrity !== false,
           authTokenEnv: floating.authTokenEnv,
           env,
@@ -1152,14 +1608,14 @@ export class ContractUriResolver {
             },
           };
         }
-        return res;
+        if (res.code === 'INTEGRITY_MISMATCH' || res.code === 'PERMISSION_DENIED') return res;
       }
     }
 
-    return {
+    return firstFailure ?? {
       ok: false,
-      resolvedUri: resolved.resolvedTckUri,
-      error: `TCK suite not found at resolved URI: ${resolved.resolvedTckUri || refOrUri}`,
+      resolvedUri: first.resolvedTckUri,
+      error: `TCK suite not found at resolved URI: ${first.resolvedTckUri || refOrUri}`,
     };
   }
 
