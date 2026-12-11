@@ -94,7 +94,7 @@ jobs:
             }
           '
 
-      - name: Apply D1 migrations and deploy unified Registry Worker + Static Assets
+      - name: Deploy unified Registry Worker + Static Assets
         if: github.event_name != 'pull_request'
         working-directory: ${{ env.SITE_PATH }}
         env:
@@ -104,7 +104,6 @@ jobs:
           PLUGIN_VERSION: ${{ steps.meta.outputs.version }}
           SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
         run: |
-          npx wrangler d1 migrations apply harness-spi-registry-db --remote
           npx wrangler deploy \
             --tag "v${PLUGIN_VERSION}-${SHORT_SHA}" \
             --message "Deploy ${PLUGIN_NAME} v${PLUGIN_VERSION} (${SHORT_SHA})"
