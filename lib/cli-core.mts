@@ -1497,7 +1497,8 @@ export async function runCliAction(
         );
         inputValidation = { ok: reqVal.ok, errors: reqVal.errors, warnings: reqVal.warnings };
 
-        if (execOk && cardinality !== 'collection') {
+        const isMergedCollection = cardinality === 'collection' && resolvedTransport === 'collection';
+        if (execOk && !isMergedCollection) {
           const respVal = await validateWireOrEventEnvelope(
             { spi: SPI_VERSION, id: 'playground-res', ok: true, provider: resolvedProvider || 'unknown', result: output },
             { kind: 'response', contract: rawContract, op, env, cwd },
