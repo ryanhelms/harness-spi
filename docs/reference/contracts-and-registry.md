@@ -16,11 +16,11 @@ stale_after: "2027-06-11T00:00:00Z"
 
 | Contract | Cardinality | Fail Mode | Purpose |
 |---|---|---|---|
-| `harness-discovery@1` | `singleton` + `events` | `fail-open` | Discover installed AI harnesses, config dirs, workspace markers, and change events |
+| `harness-discovery@1` | `singleton` + `events` | `fail-open` | Discover installed AI harnesses, generic `adapter` + `metadata`, config dirs, workspace markers, and change events |
 | `policy-guard@1` | `pipeline` (`fail-fast-deny`) | `fail-closed` | Ordered `PreToolUse` command, network, and file-write security guards |
-| `harness-catalog@1` | `collection` | `fail-open` | Declarative extension point contributing new harness definitions |
+| `harness-catalog@1` | `collection` | `fail-open` | Declarative extension point contributing new harness definitions (`adapter` + `metadata`) |
 | `context-provider@1` | `collection` | `fail-open` | Multi-plugin token-budgeted `SessionStart` context enrichment |
-| `agent-messaging@1` | `singleton` + `ipc` + `events` | `fail-open` | Decoupled inter-agent messaging over Unix sockets, NATS, or MCP bridges |
+| `agent-messaging@1` | `singleton` + `ipc` + `events` | `fail-open` | Decoupled inter-agent messaging over Unix sockets, NATS, or MCP bridges (`1.1.0` adds optional `rooms`, `peers`, `ack`, `webhook-verify`) |
 | `voice-profile@0.1` | `singleton` + `events` | `fail-open` | Pluggable AI communication voice, tone, pace, and writing standards (`ISO 24495-1`, `ASD-STE100`, `BLUF`, `W3C COGA`) |
 
 ## Production HTTP Endpoints (`https://harness-spi.helms.ai`)

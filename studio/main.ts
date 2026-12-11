@@ -107,8 +107,19 @@ function sampleParamsForOp(contractId: string, opName: string, opDef?: ContractO
   if (contractId === 'context-provider@1' && opName === 'collect') {
     return { repoRoot: '.', harness: 'claude', maxTokens: 1500 };
   }
-  if (contractId === 'agent-messaging@1' && opName === 'send') {
-    return { to: 'codex', body: 'Hello from Harness SPI Studio Playground' };
+  if (contractId === 'agent-messaging@1') {
+    if (opName === 'send') return { to: 'codex', body: 'Hello from Harness SPI Studio Playground' };
+    if (opName === 'rooms') return { includeArchived: false, limit: 20 };
+    if (opName === 'peers') return { status: 'online', limit: 50 };
+    if (opName === 'ack') return { messageId: 'msg_mock_1', status: 'handled' };
+    if (opName === 'webhook-verify') {
+      return {
+        payload: '{"event":"ping"}',
+        signature: 'sha256=0000000000000000000000000000000000000000000000000000000000000000',
+        timestamp: '1700000000',
+        maxSkewSeconds: 300,
+      };
+    }
   }
   if (contractId === 'voice-profile@0.1') {
     if (opName === 'get-profile') return {};
@@ -180,6 +191,20 @@ function sampleOutputForOp(contractId: string, opName: string, opDef?: ContractO
   if (contractId === 'agent-messaging@1') {
     if (opName === 'status') return { connected: true, identity: 'mock-agent', transport: 'mock' };
     if (opName === 'send') return { delivered: true, messageId: 'msg_mock_1' };
+    if (opName === 'rooms') {
+      return {
+        rooms: [{ id: 'general', name: 'General', topic: 'Swarm coordination', memberCount: 2, members: ['claude', 'codex'] }],
+      };
+    }
+    if (opName === 'peers') {
+      return { peers: [{ id: 'codex', name: 'Codex Worker', harness: 'codex', status: 'online', rooms: ['general'] }] };
+    }
+    if (opName === 'ack') {
+      return { acknowledged: true, messageId: 'msg_mock_1', acknowledgedAt: new Date().toISOString() };
+    }
+    if (opName === 'webhook-verify') {
+      return { valid: true, reason: null, verifiedAt: new Date().toISOString() };
+    }
   }
   if (contractId === 'voice-profile@0.1') {
     if (opName === 'get-profile') {

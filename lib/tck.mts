@@ -251,12 +251,17 @@ export class SpiTckRunner {
       const started = Date.now();
       let lastOut: TransportInvokeResult | null = null;
       let passed = true;
+      let skippedOptional = false;
       const issues: string[] = [];
 
       for (let i = 0; i < repeats; i += 1) {
         lastOut = await container.invokeDescriptor(entry, check.op, params);
         if (check.expectOk) {
           if (!lastOut.ok) {
+            if (check.optional && !check.whenFeature && lastOut.error?.code === 'UNSUPPORTED_OP') {
+              skippedOptional = true;
+              break;
+            }
             passed = false;
             issues.push(`Expected ok:true, got error ${lastOut.error?.code}: ${lastOut.error?.message}`);
             break;
@@ -281,6 +286,19 @@ export class SpiTckRunner {
         }
       }
       const durationMs = Date.now() - started;
+      if (skippedOptional) {
+        results.push({
+          id: check.id,
+          title: check.title,
+          op: check.op,
+          transport: lastOut?.transport || entry.descriptor.transport,
+          durationMs,
+          passed: true,
+          skipped: true,
+          detail: `Skipped (optional operation "${check.op}" returned UNSUPPORTED_OP)`,
+        });
+        continue;
+      }
       if (check.maxDurationMs && durationMs > check.maxDurationMs) {
         passed = false;
         issues.push(`Exceeded SLA (${durationMs}ms > ${check.maxDurationMs}ms)`);

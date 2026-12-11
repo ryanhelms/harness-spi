@@ -40,9 +40,21 @@ export const CONTRACTS: readonly ContractSpecification[] = [
               additionalProperties: {
                 type: 'object',
                 properties: {
-                  configDir: { type: 'string' },
-                  adapter: { type: 'string' },
-                  rulebookAdapter: { type: 'string' },
+                  configDir: { type: 'string', description: 'Absolute or tilde-expanded configuration directory path.' },
+                  adapter: {
+                    type: 'string',
+                    description: 'Generic harness adapter identifier (preferred over deprecated rulebookAdapter).',
+                  },
+                  metadata: {
+                    type: 'object',
+                    description: 'Optional provider or harness-specific metadata map.',
+                  },
+                  rulebookAdapter: {
+                    type: ['string', 'null'],
+                    deprecated: true,
+                    description:
+                      'DEPRECATED: Consumer-specific adapter name; use generic "adapter" and "metadata" instead. Retained for backward compatibility.',
+                  },
                   binaryVersion: { type: ['string', 'null'] },
                 },
               },
@@ -245,7 +257,20 @@ export const CONTRACTS: readonly ContractSpecification[] = [
                   globalPaths: { type: 'object' },
                   projectMarkers: { type: 'array', items: { type: 'string' } },
                   capabilities: { type: 'object' },
-                  rulebookAdapter: { type: ['string', 'null'] },
+                  adapter: {
+                    type: 'string',
+                    description: 'Generic harness adapter identifier (preferred over deprecated rulebookAdapter).',
+                  },
+                  metadata: {
+                    type: 'object',
+                    description: 'Optional harness-specific metadata map.',
+                  },
+                  rulebookAdapter: {
+                    type: ['string', 'null'],
+                    deprecated: true,
+                    description:
+                      'DEPRECATED: Consumer-specific adapter name; use generic "adapter" and "metadata" instead. Retained for backward compatibility.',
+                  },
                 },
               },
             },
@@ -330,19 +355,19 @@ export const CONTRACTS: readonly ContractSpecification[] = [
   {
     id: 'agent-messaging@1',
     name: 'Agent Messaging Transport',
-    version: '1.0.0',
-    spiVersion: '0.1',
+    version: '1.1.0',
+    spiVersion: '0.2',
     cardinality: 'singleton',
     failMode: 'fail-open',
     allowWorkspaceStatic: false,
     summary:
       'Decoupled inter-agent messaging interface bridging local IPC daemons (e.g., agent-bus / NATS), webhooks, or custom queues without coupling orchestrators to a specific bus.',
-    tags: ['messaging', 'ipc', 'unix-socket', 'agent-bus', 'nats', 'swarm', 'events'],
-    synonyms: ['send agent message', 'inter-agent communication', 'inbox', 'room bus'],
+    tags: ['messaging', 'ipc', 'unix-socket', 'agent-bus', 'nats', 'swarm', 'events', 'rooms', 'peers', 'ack', 'webhook'],
+    synonyms: ['send agent message', 'inter-agent communication', 'inbox', 'room bus', 'rooms', 'peers', 'ack', 'webhook verify'],
     supportedTransports: ['ipc', 'exec', 'hybrid', 'injected'],
     features: {
       required: ['status', 'send'],
-      optional: ['inbox', 'watch-events'],
+      optional: ['inbox', 'watch-events', 'rooms', 'peers', 'ack', 'webhook-verify'],
     },
     operations: {
       status: {
@@ -380,6 +405,131 @@ export const CONTRACTS: readonly ContractSpecification[] = [
         summary: 'Read pending messages for the current identity.',
         inputSchema: { type: 'object', properties: { limit: { type: 'integer', default: 20 } } },
         outputSchema: { type: 'object', required: ['messages'], properties: { messages: { type: 'array', items: { type: 'object' } } } },
+      },
+      rooms: {
+        required: false,
+        feature: 'rooms',
+        summary: 'List active messaging rooms/channels and their membership metadata.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            includeArchived: { type: 'boolean', default: false },
+            limit: { type: 'integer', minimum: 1, default: 50 },
+          },
+        },
+        outputSchema: {
+          type: 'object',
+          required: ['rooms'],
+          properties: {
+            rooms: {
+              type: 'array',
+              items: {
+                type: 'object',
+                required: ['id'],
+                properties: {
+                  id: { type: 'string' },
+                  name: { type: ['string', 'null'] },
+                  topic: { type: ['string', 'null'] },
+                  memberCount: { type: ['integer', 'null'] },
+                  members: { type: 'array', items: { type: 'string' } },
+                  createdAt: { type: ['string', 'null'] },
+                },
+              },
+            },
+          },
+        },
+      },
+      peers: {
+        required: false,
+        feature: 'peers',
+        summary: 'Discover active peer agents/sessions registered on the messaging transport.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            room: { type: ['string', 'null'] },
+            status: { enum: ['online', 'idle', 'offline', 'all'], default: 'online' },
+            limit: { type: 'integer', minimum: 1, default: 100 },
+          },
+        },
+        outputSchema: {
+          type: 'object',
+          required: ['peers'],
+          properties: {
+            peers: {
+              type: 'array',
+              items: {
+                type: 'object',
+                required: ['id'],
+                properties: {
+                  id: { type: 'string' },
+                  name: { type: ['string', 'null'] },
+                  harness: { type: ['string', 'null'] },
+                  status: { enum: ['online', 'idle', 'offline', 'unknown'] },
+                  rooms: { type: 'array', items: { type: 'string' } },
+                  lastSeenAt: { type: ['string', 'null'] },
+                },
+              },
+            },
+          },
+        },
+      },
+      ack: {
+        required: false,
+        feature: 'ack',
+        summary: 'Acknowledge or mark a received message as handled so it is not redelivered.',
+        inputSchema: {
+          type: 'object',
+          required: ['messageId'],
+          properties: {
+            messageId: { type: 'string', minLength: 1 },
+            identity: { type: ['string', 'null'] },
+            status: { enum: ['handled', 'rejected', 'deferred'], default: 'handled' },
+            note: { type: ['string', 'null'] },
+          },
+        },
+        outputSchema: {
+          type: 'object',
+          required: ['acknowledged', 'messageId'],
+          properties: {
+            acknowledged: { type: 'boolean' },
+            messageId: { type: 'string' },
+            acknowledgedAt: { type: ['string', 'null'] },
+          },
+        },
+      },
+      'webhook-verify': {
+        required: false,
+        feature: 'webhook-verify',
+        summary: 'Verify an inbound messaging webhook payload signature and replay timestamp window.',
+        inputSchema: {
+          type: 'object',
+          required: ['payload', 'signature'],
+          properties: {
+            payload: { type: 'string', description: 'Raw serialized webhook request body.' },
+            signature: { type: 'string', description: 'Signature header value (e.g. sha256=<hex>).' },
+            timestamp: { type: ['string', 'null'], description: 'Optional timestamp header value for replay-skew protection.' },
+            headers: {
+              type: 'object',
+              additionalProperties: { type: 'string' },
+              description: 'Optional normalized lowercase HTTP headers.',
+            },
+            secretRef: {
+              type: ['string', 'null'],
+              description: 'Optional secret alias or endpoint key when verifying multiple webhook sources.',
+            },
+            maxSkewSeconds: { type: 'integer', minimum: 0, default: 300 },
+          },
+        },
+        outputSchema: {
+          type: 'object',
+          required: ['valid'],
+          properties: {
+            valid: { type: 'boolean' },
+            reason: { type: ['string', 'null'] },
+            verifiedAt: { type: ['string', 'null'] },
+            keyId: { type: ['string', 'null'] },
+          },
+        },
       },
     },
     events: [{ type: 'message.received', summary: 'A new inbound message arrived for a subscribed agent.' }],
