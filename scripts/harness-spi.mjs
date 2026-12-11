@@ -38,21 +38,22 @@ function usage() {
 Usage:
   harness-spi catalog discover [--json]
   harness-spi search <query> [--kind ...] [--cardinality ...] [--lang ...] [--transport ...] [--max-tokens N] [--json]
-  harness-spi contract get <contract-id> [--fields ...] [--json]
-  harness-spi contract init <contract-id> [--cardinality singleton|collection|pipeline] [--fail-mode fail-open|fail-closed] [--dir <dir>] [--json]
+  harness-spi contract get <contract-id|id@semver|id@range> [--version <semver>] [--range <range>] [--fields ...] [--json]
+  harness-spi contract versions <contract-id> [--json]
+  harness-spi contract init <contract-id> [--version <semver>] [--cardinality singleton|collection|pipeline] [--fail-mode fail-open|fail-closed] [--dir <dir>] [--json]
   harness-spi contract lint <dir|contract.json> [--json]
   harness-spi contract diff <old-file|contract-id> <new-dir|contract.json> [--json]
   harness-spi contract publish <dir> [--registry <url>] [--token-env HARNESS_SPI_TOKEN] [--json]
   harness-spi federate register <https://domain/.well-known/harness-spi.json> [--registry <url>] [--json]
   harness-spi feed [--registry <url>] [--json]
   harness-spi base-objects get <id> [--lang ...] [--fields ...] [--json]
-  harness-spi construct plan --contract <id> [--role provider|consumer|extension-contributor|pipeline-guard] [--lang esm|ts|python|go|bash] [--transport static|state|exec|ipc|hybrid] [--json]
+  harness-spi construct plan --contract <id> [--version <semver>] [--role provider|consumer|extension-contributor|pipeline-guard] [--lang esm|ts|python|go|bash] [--transport static|state|exec|ipc|hybrid] [--json]
   harness-spi providers list [--contract <id>] [--json]
   harness-spi providers register --file <descriptor.json> [--json]
   harness-spi providers unregister <contract-id> <provider-id> [--json]
-  harness-spi explain [contract-id] [--cardinality singleton|collection|pipeline] [--workspace <dir>] [--json]
-  harness-spi bind <contract-id> <provider-id|builtin|disabled|auto> [--scope user|workspace] [--workspace <dir>] [--json]
-  harness-spi verify <contract-id> [provider-id] [--descriptor <file>] [--json]
+  harness-spi explain [contract-id] [--range <semver-range>] [--include-prerelease] [--cardinality singleton|collection|pipeline] [--workspace <dir>] [--json]
+  harness-spi bind <contract-id> [provider-id|builtin|disabled|auto] [--range <semver-range>] [--scope user|workspace] [--workspace <dir>] [--json]
+  harness-spi verify <contract-id> [provider-id] [--contract-version <semver>] [--descriptor <file>] [--json]
   harness-spi events test <contract-id> [--type <event-type>] [--subject <path>] [--json]
   harness-spi doctor [--prune] [--json]
   harness-spi serve [--port 4173] [--host 127.0.0.1] [--catalog-dir <dir>]
@@ -102,10 +103,18 @@ async function main() {
       limit: flags.limit,
     });
   } else if (cmd === 'contract' && sub === 'get') {
-    res = await runCliAction('contract.get', { contract: arg1 || flags.contract, fields: flags.fields });
+    res = await runCliAction('contract.get', {
+      contract: arg1 || flags.contract,
+      version: flags.version || null,
+      range: flags.range || null,
+      fields: flags.fields,
+    });
+  } else if (cmd === 'contract' && sub === 'versions') {
+    res = await runCliAction('contract.versions', { contract: arg1 || flags.contract });
   } else if (cmd === 'contract' && sub === 'init') {
     res = await runCliAction('contract.init', {
       contract: arg1 || flags.contract,
+      version: flags.version || null,
       name: flags.name,
       cardinality: flags.cardinality || 'singleton',
       failMode: flags['fail-mode'],
@@ -135,6 +144,7 @@ async function main() {
   } else if (cmd === 'construct' && sub === 'plan') {
     res = await runCliAction('construct.plan', {
       contract: flags.contract || arg1,
+      version: flags.version || null,
       role: flags.role || 'provider',
       pluginName: flags['plugin-name'],
       providerId: flags['provider-id'],
@@ -154,6 +164,8 @@ async function main() {
   } else if (cmd === 'explain') {
     res = await runCliAction('explain', {
       contract: sub || flags.contract || null,
+      contractRange: flags.range || flags['contract-range'] || null,
+      includePrerelease: Boolean(flags['include-prerelease']),
       cardinality: flags.cardinality || 'singleton',
       workspace: flags.workspace,
     });
@@ -161,6 +173,7 @@ async function main() {
     res = await runCliAction('bind', {
       contract: sub || flags.contract,
       provider: arg1 || flags.provider || null,
+      contractRange: flags.range ?? flags['contract-range'] ?? null,
       order: typeof flags.order === 'string' ? flags.order.split(',').map((s) => s.trim()).filter(Boolean) : null,
       disabled: typeof flags.disabled === 'string' ? flags.disabled.split(',').map((s) => s.trim()).filter(Boolean) : null,
       scope: flags.scope || 'user',
@@ -170,6 +183,7 @@ async function main() {
     res = await runCliAction('verify', {
       contract: sub || flags.contract,
       provider: arg1 || flags.provider || null,
+      contractVersion: flags['contract-version'] || flags.version || null,
       descriptorPath: flags.descriptor || null,
       workspace: flags.workspace,
     });

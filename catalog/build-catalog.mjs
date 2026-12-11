@@ -16,8 +16,8 @@ import { TEMPLATES } from './src/templates.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const OUT = path.join(ROOT, 'dist', 'catalog');
-const CATALOG_VERSION = '0.1.0';
-const SPI_VERSION = '0.1';
+const CATALOG_VERSION = '0.2.0';
+const SPI_VERSION = '0.2';
 
 function sha256(str) {
   return crypto.createHash('sha256').update(str, 'utf8').digest('hex');
@@ -80,18 +80,45 @@ export function buildCatalog(outDir = OUT) {
   }
   writeArtifact('/v0.1/schemas/index.json', { spiVersion: SPI_VERSION, items: schemaIndex });
 
-  // 2. Contracts
+  // 2. Contracts (floating channel endpoint + immutable SemVer revision + versions.json)
   const contractIndex = [];
   for (const contract of CONTRACTS) {
+    const rev = contract.version || '1.0.0';
+    const slug = contract.id.replace(/\//g, '__');
     const enriched = {
       ...contract,
+      spiVersion: SPI_VERSION,
       chunkId: `contract:${contract.id}`,
       estimatedTokens: estimateTokens(contract),
-      tckUrl: `/v0.1/tck/${contract.id}.tck.json`,
+      tckUrl: `/v0.1/tck/${slug}.tck.json`,
+      immutableUrl: `/v0.1/contracts/${slug}/${rev}/contract.json`,
+      immutableTckUrl: `/v0.1/contracts/${slug}/${rev}/tck.json`,
+      versionsUrl: `/v0.1/contracts/${slug}/versions.json`,
     };
-    const meta = writeArtifact(`/v0.1/contracts/${contract.id}.json`, enriched);
+    const meta = writeArtifact(`/v0.1/contracts/${slug}.json`, enriched);
+    const immMeta = writeArtifact(`/v0.1/contracts/${slug}/${rev}/contract.json`, enriched);
+    const suite = TCK_SUITES[contract.id] ? { version: rev, ...TCK_SUITES[contract.id] } : null;
+    const immTckMeta = suite ? writeArtifact(`/v0.1/contracts/${slug}/${rev}/tck.json`, suite) : null;
+    writeArtifact(`/v0.1/contracts/${slug}/versions.json`, {
+      spiVersion: SPI_VERSION,
+      contract: contract.id,
+      latest: rev,
+      latestStable: rev.includes('-') ? null : rev,
+      versions: [
+        {
+          version: rev,
+          status: contract.status || 'stable',
+          trust: 'official',
+          contractUrl: immMeta.path,
+          contractSha256: immMeta.sha256,
+          tckUrl: immTckMeta ? immTckMeta.path : null,
+          tckSha256: immTckMeta ? immTckMeta.sha256 : null,
+        },
+      ],
+    });
     contractIndex.push({
       id: contract.id,
+      version: rev,
       name: contract.name,
       cardinality: contract.cardinality,
       failMode: contract.failMode,
@@ -100,6 +127,8 @@ export function buildCatalog(outDir = OUT) {
       supportedTransports: contract.supportedTransports,
       tags: contract.tags,
       url: meta.path,
+      immutableUrl: immMeta.path,
+      versionsUrl: `/v0.1/contracts/${slug}/versions.json`,
       tckUrl: enriched.tckUrl,
       estimatedTokens: meta.estimatedTokens,
       sha256: meta.sha256,
@@ -213,9 +242,12 @@ export function buildCatalog(outDir = OUT) {
 
   // 5. TCK Suites
   const tckIndex = [];
+  const contractVersionById = Object.fromEntries(CONTRACTS.map((c) => [c.id, c.version || '1.0.0']));
   for (const [contractId, suite] of Object.entries(TCK_SUITES)) {
-    const meta = writeArtifact(`/v0.1/tck/${contractId}.tck.json`, suite);
-    tckIndex.push({ contract: contractId, checks: suite.checks.length, url: meta.path, sha256: meta.sha256, estimatedTokens: meta.estimatedTokens });
+    const rev = suite.version || contractVersionById[contractId] || '1.0.0';
+    const enrichedSuite = { spiVersion: SPI_VERSION, version: rev, ...suite };
+    const meta = writeArtifact(`/v0.1/tck/${contractId}.tck.json`, enrichedSuite);
+    tckIndex.push({ contract: contractId, version: rev, checks: suite.checks.length, url: meta.path, sha256: meta.sha256, estimatedTokens: meta.estimatedTokens });
     searchDocs.push({
       chunkId: `tck:${contractId}`,
       kind: 'tck',
@@ -317,6 +349,7 @@ export function buildCatalog(outDir = OUT) {
           summary: 'Single-shot construction bundle (contract + schemas + language base objects + TCK summary)',
           parameters: [
             { name: 'contract', in: 'query', required: true, schema: { type: 'string' } },
+            { name: 'version', in: 'query', schema: { type: 'string' } },
             { name: 'role', in: 'query', schema: { enum: ['provider', 'consumer', 'extension-contributor', 'pipeline-guard'] } },
             { name: 'lang', in: 'query', schema: { type: 'string' } },
           ],
@@ -328,6 +361,30 @@ export function buildCatalog(outDir = OUT) {
           parameters: [
             { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
             { name: 'fields', in: 'query', schema: { type: 'string' } },
+          ],
+        },
+      },
+      '/v0.1/contracts/{id}/versions.json': {
+        get: {
+          summary: 'List all immutable SemVer revisions published under a compatibility-epoch channel',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        },
+      },
+      '/v0.1/contracts/{id}/{semver}/contract.json': {
+        get: {
+          summary: 'Retrieve immutable SemVer-pinned contract specification',
+          parameters: [
+            { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+            { name: 'semver', in: 'path', required: true, schema: { type: 'string' } },
+          ],
+        },
+      },
+      '/v0.1/contracts/{id}/{semver}/tck.json': {
+        get: {
+          summary: 'Retrieve immutable SemVer-pinned TCK conformance suite',
+          parameters: [
+            { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+            { name: 'semver', in: 'path', required: true, schema: { type: 'string' } },
           ],
         },
       },
@@ -427,6 +484,9 @@ export function buildCatalog(outDir = OUT) {
       serverSearch: ['lexical-bm25', 'faceted'],
       offlineSearchIndex: true,
       bundleHydration: true,
+      semverRanges: true,
+      versionedTck: true,
+      preReleaseChannels: true,
     },
   };
   writeArtifact('/.well-known/harness-spi.json', wellKnown);

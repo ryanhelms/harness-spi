@@ -1,7 +1,7 @@
 {
   "name": "harness-spi",
   "displayName": "Harness SPI",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "headline": "Open Service Provider Interface & HTTP-discoverable IoC framework for AI coding harnesses",
   "summary": "Vendor-neutral Plugin-to-Plugin IoC / DI, Extension Points, Pipelines, IPC, and Typed Events specification powered by an AI-optimized Cloudflare edge registry (D1 FTS5 + R2 + Vectorize v2), thin SDK + TCK plugin (MCP -> CLI -> HTTP), and interactive SEP-1865 MCP Apps Studio.",
   "marketplace": "ryanhelms/marketplace",

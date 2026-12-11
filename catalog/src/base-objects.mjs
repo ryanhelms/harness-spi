@@ -58,15 +58,16 @@ export function buildBaseObjects() {
       implementations: {
         esm: {
           filename: 'port-consumer.mjs',
-          code: `// Base Object: Contract-bound Singleton Consumer Port with Constructor DI & Fallback
-export function createContractPort({ contract, requiredFeatures = [], failMode = 'fail-open', container, fallback }) {
+          code: `// Base Object: Contract-bound Singleton Consumer Port with Constructor DI, SemVer Range & Fallback
+export function createContractPort({ contract, contractRange = null, requiredFeatures = [], failMode = 'fail-open', container, fallback }) {
   return {
     contract,
+    contractRange,
     async call(op, params = {}) {
-      return container.invokeSingleton(contract, op, params, { requiredFeatures, failMode, fallback });
+      return container.invokeSingleton(contract, op, params, { contractRange, requiredFeatures, failMode, fallback });
     },
     explain() {
-      return container.explain(contract, { cardinality: 'singleton', requiredFeatures });
+      return container.explain(contract, { cardinality: 'singleton', contractRange, requiredFeatures });
     },
   };
 }
@@ -79,12 +80,13 @@ export function createContractPort({ contract, requiredFeatures = [], failMode =
     contract: string,
     op: string,
     params?: Record<string, unknown>,
-    opts?: { requiredFeatures?: string[]; failMode?: 'fail-open' | 'fail-closed'; fallback?: (op: string, params: Record<string, unknown>) => Promise<T> | T },
-  ): Promise<{ ok: boolean; provider: string | null; tier: string; transport?: string; result?: T; error?: { code: string; message: string } }>;
+    opts?: { contractRange?: string | null; requiredFeatures?: string[]; failMode?: 'fail-open' | 'fail-closed'; fallback?: (op: string, params: Record<string, unknown>) => Promise<T> | T },
+  ): Promise<{ ok: boolean; provider: string | null; contractVersion?: string; tier: string; transport?: string; result?: T; error?: { code: string; message: string } }>;
 }
 
 export function createContractPort<T = unknown>(cfg: {
   contract: string;
+  contractRange?: string | null;
   requiredFeatures?: string[];
   failMode?: 'fail-open' | 'fail-closed';
   container: SpiContainerLike;
@@ -92,8 +94,10 @@ export function createContractPort<T = unknown>(cfg: {
 }) {
   return {
     contract: cfg.contract,
+    contractRange: cfg.contractRange ?? null,
     call: (op: string, params: Record<string, unknown> = {}) =>
       cfg.container.invokeSingleton<T>(cfg.contract, op, params, {
+        contractRange: cfg.contractRange ?? null,
         requiredFeatures: cfg.requiredFeatures ?? [],
         failMode: cfg.failMode ?? 'fail-open',
         fallback: cfg.fallback,

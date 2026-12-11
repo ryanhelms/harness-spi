@@ -45,7 +45,7 @@ export function createFsCatalogStore(catalogDir) {
   };
 }
 
-function sendWithEtag(request, bodyStr, contentType, status = 200) {
+function sendWithEtag(request, bodyStr, contentType, status = 200, extraHeaders = {}) {
   const etag = makeEtag(bodyStr);
   const headers = {
     ...CORS_HEADERS,
@@ -53,6 +53,7 @@ function sendWithEtag(request, bodyStr, contentType, status = 200) {
     etag,
     'cache-control': 'public, max-age=60, must-revalidate',
     vary: 'Accept',
+    ...extraHeaders,
   };
   const inm = request.headers?.get?.('if-none-match');
   if (inm && inm.trim() === etag && status === 200) {
@@ -113,12 +114,25 @@ export async function handleCatalogRequest(request, store) {
         400,
       );
     }
-    const bundle = buildConstructionBundle((p) => store.readJson(p), {
-      contractId,
-      role: url.searchParams.get('role') || 'provider',
-      lang: url.searchParams.get('lang') || 'esm',
-      transport: url.searchParams.get('transport') || 'exec',
-    });
+    const version = url.searchParams.get('version');
+    const slug = contractId.replace(/\//g, '__');
+    const bundle = buildConstructionBundle(
+      (p) => {
+        if (version && p === `/v0.1/contracts/${contractId}.json`) {
+          return store.readJson(`/v0.1/contracts/${slug}/${version}/contract.json`) || store.readJson(p);
+        }
+        if (version && p === `/v0.1/tck/${contractId}.tck.json`) {
+          return store.readJson(`/v0.1/contracts/${slug}/${version}/tck.json`) || store.readJson(p);
+        }
+        return store.readJson(p);
+      },
+      {
+        contractId,
+        role: url.searchParams.get('role') || 'provider',
+        lang: url.searchParams.get('lang') || 'esm',
+        transport: url.searchParams.get('transport') || 'exec',
+      },
+    );
     if (!bundle.ok) {
       return sendWithEtag(request, `${JSON.stringify(bundle, null, 2)}\n`, 'application/json; charset=utf-8', 404);
     }
@@ -153,11 +167,16 @@ export async function handleCatalogRequest(request, store) {
     return sendWithEtag(request, raw, ct);
   }
 
+  const immMatch = resolvedPath.match(/^\/v0\.1\/contracts\/[^/]+\/([^/]+)\/(?:contract|tck)\.json$/);
+  const immHeaders = immMatch
+    ? { 'cache-control': 'public, max-age=31536000, immutable', 'x-contract-version': immMatch[1] }
+    : {};
+
   // JSON artifact — support ?lang= & ?fields= selective projection AND Accept: text/markdown!
   const fields = url.searchParams.get('fields');
   const lang = url.searchParams.get('lang');
   if (!fields && !lang && !wantsMarkdown) {
-    return sendWithEtag(request, raw, 'application/json; charset=utf-8');
+    return sendWithEtag(request, raw, 'application/json; charset=utf-8', 200, immHeaders);
   }
 
   let parsed;

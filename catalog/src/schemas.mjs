@@ -1,4 +1,9 @@
-// Canonical JSON Schemas for Harness SPI v0.1.
+// Canonical JSON Schemas for Harness SPI v0.2 (backward-compatible with v0.1).
+const EPOCH_CONTRACT_PATTERN =
+  '^(?:(?:@[a-z0-9][a-z0-9-]{0,38}|local|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)/)?[a-z][a-z0-9-]{1,62}@(?:[1-9][0-9]*|0\\.(?:0|[1-9][0-9]*))$';
+const SEMVER_PATTERN =
+  '^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+([0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*))?$';
+
 export const SCHEMAS = {
   'provider-descriptor': {
     $schema: 'https://json-schema.org/draft/2020-12/schema',
@@ -7,8 +12,9 @@ export const SCHEMAS = {
     type: 'object',
     required: ['spiVersion', 'contract', 'id', 'transport'],
     properties: {
-      spiVersion: { const: '0.1' },
-      contract: { type: 'string', pattern: '^([a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+/)?[a-z][a-z0-9-]{1,62}@[1-9][0-9]*$' },
+      spiVersion: { enum: ['0.1', '0.2'] },
+      contract: { type: 'string', pattern: EPOCH_CONTRACT_PATTERN },
+      contractVersion: { type: 'string', pattern: SEMVER_PATTERN, description: 'Exact SemVer contract revision implemented by this provider (defaults to <major>.0.0 or 0.<minor>.0 on legacy v0.1 descriptors).' },
       id: { type: 'string', pattern: '^[a-z0-9][a-z0-9._-]{0,63}$' },
       name: { type: 'string' },
       version: { type: 'string' },
@@ -58,7 +64,7 @@ export const SCHEMAS = {
     type: 'object',
     required: ['spiVersion', 'contracts'],
     properties: {
-      spiVersion: { const: '0.1' },
+      spiVersion: { enum: ['0.1', '0.2'] },
       contracts: {
         type: 'object',
         additionalProperties: {
@@ -66,6 +72,7 @@ export const SCHEMAS = {
           properties: {
             mode: { enum: ['singleton', 'collection', 'pipeline'] },
             provider: { type: 'string' },
+            contractRange: { type: 'string', description: 'Optional SemVer range constraint (e.g. "^1.1.0", "~0.2.1").' },
             order: { type: 'array', items: { type: 'string' } },
             disabled: { type: 'array', items: { type: 'string' } },
             failMode: { enum: ['fail-open', 'fail-closed'] },
@@ -81,7 +88,7 @@ export const SCHEMAS = {
     type: 'object',
     required: ['spiVersion'],
     properties: {
-      spiVersion: { const: '0.1' },
+      spiVersion: { enum: ['0.1', '0.2'] },
       bindings: {
         type: 'object',
         additionalProperties: {
@@ -90,6 +97,7 @@ export const SCHEMAS = {
           properties: {
             preferred: { type: 'array', items: { type: 'string' } },
             provider: { type: 'string' },
+            contractRange: { type: 'string', description: 'Optional SemVer range constraint for workspace provider resolution.' },
             order: { type: 'array', items: { type: 'string' } },
             disabled: { type: 'array', items: { type: 'string' } },
             require: { type: 'array', items: { type: 'string' } },
@@ -104,6 +112,7 @@ export const SCHEMAS = {
           required: ['contract', 'id'],
           properties: {
             contract: { type: 'string' },
+            contractRange: { type: 'string' },
             id: { type: 'string' },
             installHint: { type: 'string' },
           },
@@ -118,12 +127,31 @@ export const SCHEMAS = {
     type: 'object',
     required: ['spiVersion', 'plugin', 'version'],
     properties: {
-      spiVersion: { const: '0.1' },
+      spiVersion: { enum: ['0.1', '0.2'] },
       plugin: { type: 'string' },
       version: { type: 'string' },
       catalog: { type: 'string' },
-      provides: { type: 'array', items: { type: 'object' } },
-      consumes: { type: 'array', items: { type: 'object' } },
+      provides: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            contract: { type: 'string', pattern: EPOCH_CONTRACT_PATTERN },
+            contractVersion: { type: 'string', pattern: SEMVER_PATTERN },
+            id: { type: 'string' },
+          },
+        },
+      },
+      consumes: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            contract: { type: 'string', pattern: EPOCH_CONTRACT_PATTERN },
+            contractRange: { type: 'string' },
+          },
+        },
+      },
       subscribes: { type: 'array', items: { type: 'object' } },
     },
   },
@@ -137,9 +165,10 @@ export const SCHEMAS = {
         type: 'object',
         required: ['spi', 'id', 'contract', 'op'],
         properties: {
-          spi: { const: '0.1' },
+          spi: { enum: ['0.1', '0.2'] },
           id: { type: 'string' },
-          contract: { type: 'string' },
+          contract: { type: 'string', pattern: EPOCH_CONTRACT_PATTERN },
+          contractVersion: { type: 'string', pattern: SEMVER_PATTERN },
           op: { type: 'string' },
           params: { type: 'object' },
           context: { type: 'object' },
@@ -149,7 +178,7 @@ export const SCHEMAS = {
         type: 'object',
         required: ['spi', 'id', 'ok', 'provider'],
         properties: {
-          spi: { const: '0.1' },
+          spi: { enum: ['0.1', '0.2'] },
           id: { type: 'string' },
           ok: { type: 'boolean' },
           provider: { type: 'string' },
@@ -175,9 +204,10 @@ export const SCHEMAS = {
     type: 'object',
     required: ['spi', 'id', 'contract', 'type', 'source', 'time'],
     properties: {
-      spi: { const: '0.1' },
+      spi: { enum: ['0.1', '0.2'] },
       id: { type: 'string' },
-      contract: { type: 'string' },
+      contract: { type: 'string', pattern: EPOCH_CONTRACT_PATTERN },
+      contractVersion: { type: 'string', pattern: SEMVER_PATTERN },
       type: { type: 'string' },
       source: { type: 'string' },
       time: { type: 'string' },
@@ -193,9 +223,9 @@ export const SCHEMAS = {
     type: 'object',
     required: ['spiVersion', 'id', 'contract', 'events', 'delivery'],
     properties: {
-      spiVersion: { const: '0.1' },
+      spiVersion: { enum: ['0.1', '0.2'] },
       id: { type: 'string' },
-      contract: { type: 'string' },
+      contract: { type: 'string', pattern: EPOCH_CONTRACT_PATTERN },
       enabled: { type: 'boolean' },
       events: { type: 'array', items: { type: 'string' } },
       filter: { type: 'object' },
@@ -211,8 +241,8 @@ export const SCHEMAS = {
     type: 'object',
     required: ['spiVersion', 'contract', 'owner', 'expiresAt', 'subjects'],
     properties: {
-      spiVersion: { const: '0.1' },
-      contract: { type: 'string' },
+      spiVersion: { enum: ['0.1', '0.2'] },
+      contract: { type: 'string', pattern: EPOCH_CONTRACT_PATTERN },
       owner: { type: 'string' },
       createdAt: { type: 'integer' },
       expiresAt: { type: 'integer' },

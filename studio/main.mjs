@@ -7,7 +7,7 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 
-const app = new App({ name: 'Harness SPI Studio', version: '0.1.0' }, {});
+const app = new App({ name: 'Harness SPI Studio', version: '0.2.0' }, {});
 
 const state = {
   tab: 'explorer',
@@ -20,6 +20,7 @@ const state = {
   searchResults: null,
   providers: null,
   explain: null,
+  explainRange: '',
   constructForm: { contract: 'harness-discovery@1', role: 'provider', lang: 'esm', transport: 'exec', pluginName: '' },
   constructPlan: null,
   tckContract: 'harness-discovery@1',
@@ -154,7 +155,7 @@ function renderExplorer() {
       <div class="card">
         ${
           c
-            ? `<h3>${esc(c.id)} — ${esc(c.name)} <span class="pill ok">${esc(c.cardinality)} · ${esc(c.failMode)}</span></h3>
+            ? `<h3>${esc(c.id)} — ${esc(c.name)} <span class="pill ok">v${esc(c.version || '1.0.0')} · ${esc(c.cardinality)} · ${esc(c.failMode)}</span></h3>
                <div class="muted">${esc(c.summary)}</div>
                <div class="row">
                  ${(c.supportedTransports || []).map((t) => `<span class="pill">${esc(t)}</span>`).join('')}
@@ -200,6 +201,7 @@ function renderGraph() {
         <select id="explainContractSelect">
           ${contracts.map((cid) => `<option value="${esc(cid)}" ${cid === state.focusContract ? 'selected' : ''}>${esc(cid)}</option>`).join('')}
         </select>
+        <input id="explainRangeInput" placeholder="SemVer range (e.g. ^1.0.0)" value="${esc(state.explainRange)}" style="width:180px" />
         <button class="btn primary" id="btnRunExplain">Explain Resolution</button>
         <button class="btn" id="btnBindAuto">Reset to Auto</button>
         <button class="btn" id="btnBindBuiltin">Force Built-In Fallback</button>
@@ -207,11 +209,11 @@ function renderGraph() {
       ${
         ex && ex.contract
           ? `<div class="node-row">
-              <div><strong>${esc(ex.contract)}</strong><div class="muted">Winning Tier: ${esc(ex.winningTier)}</div></div>
+              <div><strong>${esc(ex.contract)}</strong>${ex.contractRange ? ` <span class="pill">${esc(ex.contractRange)}</span>` : ''}<div class="muted">Winning Tier: ${esc(ex.winningTier)}</div></div>
               <span class="pill ok">→</span>
               <div>
                 <strong>${esc((ex.winners || [])[0]?.id || ex.directive || 'builtin-fallback')}</strong>
-                <div class="muted">Transport: ${esc((ex.winners || [])[0]?.transport || 'builtin')}</div>
+                <div class="muted">v${esc((ex.winners || [])[0]?.contractVersion || 'n/a')} · Transport: ${esc((ex.winners || [])[0]?.transport || 'builtin')}</div>
               </div>
             </div>
             <pre class="code">${esc(JSON.stringify(ex.candidates || [], null, 2))}</pre>`
@@ -225,7 +227,7 @@ function renderGraph() {
           .map(
             (p) => `<div class="check-row">
               <div>
-                <strong>${esc(p.id)}</strong> <span class="pill">${esc(p.contract)}</span> <span class="pill">${esc(p.transport)}</span>
+                <strong>${esc(p.id)}</strong> <span class="pill">${esc(p.contract)}</span> <span class="pill ok">v${esc(p.contractVersion || '1.0.0')}</span> <span class="pill">${esc(p.transport)}</span>
                 <span class="pill ${p.health?.ok ? 'ok' : 'err'}">${esc(p.health?.status || 'unknown')}</span>
                 <div class="muted">priority=${esc(p.priority)} · features=[${esc((p.features || []).join(', '))}]</div>
               </div>
@@ -300,7 +302,7 @@ function renderTck() {
     ${
       res
         ? `<div class="card">
-            <h3>TCK Report: ${esc(res.contract)} / ${esc(res.provider || 'n/a')}
+            <h3>TCK Report: ${esc(res.contract)} ${res.contractVersion ? `<span class="pill">v${esc(res.contractVersion)}</span>` : ''} / ${esc(res.provider || 'n/a')}
               <span class="pill ${res.ok ? 'ok' : 'err'}">${res.ok ? 'PASS' : 'FAIL'} (${esc(res.summary?.passed ?? 0)}/${esc(res.summary?.executed ?? 0)})</span>
             </h3>
             ${res.error ? `<div class="pill err">${esc(res.error)}</div>` : ''}
@@ -405,10 +407,15 @@ function wireEvents() {
 
   const explainBtn = document.getElementById('btnRunExplain');
   const explainSel = document.getElementById('explainContractSelect');
+  const explainRangeInput = document.getElementById('explainRangeInput');
   if (explainBtn && explainSel) {
     explainBtn.addEventListener('click', async () => {
       state.focusContract = explainSel.value;
-      const out = await callTool('spi_explain', { contract: state.focusContract });
+      state.explainRange = explainRangeInput ? explainRangeInput.value.trim() : '';
+      const out = await callTool('spi_explain', {
+        contract: state.focusContract,
+        ...(state.explainRange ? { contract_range: state.explainRange } : {}),
+      });
       if (out?.explain) state.explain = out.explain;
       render();
     });
@@ -533,7 +540,7 @@ function render() {
       <div class="topbar">
         <div class="brand">
           <span>Harness SPI Studio</span>
-          <span class="pill">v0.1</span>
+          <span class="pill">v0.2</span>
           ${state.loading ? '<span class="pill warn">Syncing...</span>' : ''}
         </div>
         <div class="tabs">

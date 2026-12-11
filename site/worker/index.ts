@@ -6,7 +6,8 @@
 //   - Hybrid Community Publishing (/api/v0.1/publish) & Federated Domain Index (/api/v0.1/federate + Cron)
 //   - OKF 0.2 Documentation Portal via Workers Static Assets (env.ASSETS)
 
-const SPI_VERSION = '0.1';
+const SPI_VERSION = '0.2';
+const CATALOG_VERSION = '0.2.0';
 const CORS_HEADERS: Record<string, string> = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET, HEAD, POST, OPTIONS',
@@ -14,8 +15,9 @@ const CORS_HEADERS: Record<string, string> = {
 };
 
 const CONTRACT_ID_RE =
-  /^(?:(?:@[a-z0-9][a-z0-9-]{0,38}|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)\/)?[a-z][a-z0-9-]{1,62}@[1-9][0-9]*$/;
-const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$/;
+  /^(?:(?:@[a-z0-9][a-z0-9-]{0,38}|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)\/)?[a-z][a-z0-9-]{1,62}@(?:[1-9][0-9]*|0\.(?:0|[1-9][0-9]*))$/;
+const SEMVER_RE =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 
 type WorkerEnv = Env & {
   REGISTRY_ADMIN_TOKEN?: string;
@@ -104,21 +106,68 @@ function contractSlug(id: string): string {
   return id.replace(/\//g, '__');
 }
 
-function classifyNamespace(id: string): { tier: 'core' | 'org' | 'domain'; owner: string | null; name: string; major: number } {
+function classifyNamespace(id: string): {
+  tier: 'core' | 'org' | 'domain';
+  owner: string | null;
+  name: string;
+  epoch: string;
+  major: number;
+  minor: number | null;
+  preReleaseChannel: boolean;
+} {
   const at = id.lastIndexOf('@');
-  const major = Number(id.slice(at + 1));
+  const epoch = id.slice(at + 1);
+  const preReleaseChannel = epoch.startsWith('0.');
+  const major = preReleaseChannel ? 0 : Number(epoch);
+  const minor = preReleaseChannel ? Number(epoch.slice(2)) : null;
   const stem = id.slice(0, at);
   const slash = stem.indexOf('/');
-  if (slash === -1) return { tier: 'core', owner: null, name: stem, major };
+  const base = { epoch, major, minor, preReleaseChannel };
+  if (slash === -1) return { ...base, tier: 'core', owner: null, name: stem };
   const prefix = stem.slice(0, slash);
   const name = stem.slice(slash + 1);
-  return { tier: prefix.startsWith('@') ? 'org' : 'domain', owner: prefix, name, major };
+  return { ...base, tier: prefix.startsWith('@') ? 'org' : 'domain', owner: prefix, name };
 }
 
-function parseSemver(v: string): { major: number; minor: number; patch: number } | null {
-  const m = String(v || '').trim().match(SEMVER_RE);
+function parseSemver(v: string): { major: number; minor: number; patch: number; prerelease: string[]; raw: string } | null {
+  const raw = String(v || '').trim();
+  const m = raw.match(SEMVER_RE);
   if (!m) return null;
-  return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]) };
+  return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]), prerelease: m[4] ? m[4].split('.') : [], raw };
+}
+
+function compareSemver(a: string, b: string): number {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa || !pb) return 0;
+  if (pa.major !== pb.major) return pa.major - pb.major;
+  if (pa.minor !== pb.minor) return pa.minor - pb.minor;
+  if (pa.patch !== pb.patch) return pa.patch - pb.patch;
+  if (pa.prerelease.length === 0 && pb.prerelease.length === 0) return 0;
+  if (pa.prerelease.length === 0) return 1;
+  if (pb.prerelease.length === 0) return -1;
+  for (let i = 0; i < Math.max(pa.prerelease.length, pb.prerelease.length); i += 1) {
+    if (i >= pa.prerelease.length) return -1;
+    if (i >= pb.prerelease.length) return 1;
+    const ai = pa.prerelease[i];
+    const bi = pb.prerelease[i];
+    if (ai === bi) continue;
+    const an = /^\d+$/.test(ai);
+    const bn = /^\d+$/.test(bi);
+    if (an && bn) return Number(ai) - Number(bi);
+    if (an) return -1;
+    if (bn) return 1;
+    return ai < bi ? -1 : 1;
+  }
+  return 0;
+}
+
+function contractVersionMatchesChannel(contractId: string, version: string): boolean {
+  const ns = classifyNamespace(contractId);
+  const sv = parseSemver(version);
+  if (!sv) return false;
+  if (ns.major > 0) return sv.major === ns.major;
+  return sv.major === 0 && sv.minor === ns.minor;
 }
 
 function estimateTokens(str: string): number {
@@ -751,7 +800,7 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
       spiVersion: SPI_VERSION,
       registryId: env.REGISTRY_ID || 'open-harness-spi',
       name: env.REGISTRY_NAME || 'Harness SPI Official Framework Catalog',
-      catalogVersion: '0.1.0',
+      catalogVersion: CATALOG_VERSION,
       baseUrl: env.REGISTRY_BASE_URL || url.origin,
       updatedAt: new Date().toISOString(),
       integrity: {
@@ -789,6 +838,9 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
         bundleHydration: true,
         communityPublishing: true,
         federatedDomainIndex: true,
+        semverRanges: true,
+        versionedTck: true,
+        preReleaseChannels: true,
       },
     });
   }
@@ -927,21 +979,30 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
     });
   }
 
-  // 8. /v0.1/bundle (single-shot construction bundle hydrated from R2 + D1)
+  // 8. /v0.1/bundle (single-shot construction bundle hydrated from R2 + D1, with optional ?version=<semver>)
   if (pathname === '/v0.1/bundle') {
     const contractId = url.searchParams.get('contract');
     if (!contractId) return jsonResponse(request, { ok: false, error: 'Missing required query param "contract"' }, 400);
+    const requestedVersion = url.searchParams.get('version');
     const role = url.searchParams.get('role') || 'provider';
     const lang = url.searchParams.get('lang') || 'esm';
     const transport = url.searchParams.get('transport') || 'exec';
+    const slug = contractSlug(contractId);
 
-    const cRow = await env.DB.prepare("SELECT * FROM catalog_items WHERE kind = 'contract' AND (item_id = ? OR url_path = ?)")
-      .bind(contractId, `/v0.1/contracts/${contractSlug(contractId)}.json`)
-      .first<CatalogItemRow>();
-    if (!cRow) return jsonResponse(request, { ok: false, error: `Unknown contract "${contractId}"` }, 404);
-    const cObj = await env.ARTIFACTS.get(cRow.r2_key);
-    if (!cObj) return jsonResponse(request, { ok: false, error: 'Contract artifact missing in R2' }, 404);
-    const contract = JSON.parse(await cObj.text()) as Record<string, unknown>;
+    let contract: Record<string, unknown> | null = null;
+    if (requestedVersion) {
+      const pinnedObj = await env.ARTIFACTS.get(`contracts/${slug}/${requestedVersion}/contract.json`);
+      if (pinnedObj) contract = JSON.parse(await pinnedObj.text()) as Record<string, unknown>;
+    }
+    if (!contract) {
+      const cRow = await env.DB.prepare("SELECT * FROM catalog_items WHERE kind = 'contract' AND (item_id = ? OR url_path = ?)")
+        .bind(contractId, `/v0.1/contracts/${slug}.json`)
+        .first<CatalogItemRow>();
+      if (!cRow) return jsonResponse(request, { ok: false, error: `Unknown contract "${contractId}"` }, 404);
+      const cObj = await env.ARTIFACTS.get(cRow.r2_key);
+      if (!cObj) return jsonResponse(request, { ok: false, error: 'Contract artifact missing in R2' }, 404);
+      contract = JSON.parse(await cObj.text()) as Record<string, unknown>;
+    }
 
     const loadR2Json = async (key: string): Promise<Record<string, unknown> | null> => {
       const o = await env.ARTIFACTS.get(key);
@@ -949,7 +1010,10 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
       return JSON.parse(await o.text()) as Record<string, unknown>;
     };
 
-    const tck = await loadR2Json(`v0.1/tck/${contractSlug(contractId)}.tck.json`);
+    const resolvedRev = requestedVersion || String(contract.version || '1.0.0');
+    const tck =
+      (await loadR2Json(`contracts/${slug}/${resolvedRev}/tck.json`)) ||
+      (await loadR2Json(`v0.1/tck/${slug}.tck.json`));
     const template = (await loadR2Json(`v0.1/templates/${role}.json`)) || (await loadR2Json('v0.1/templates/provider.json'));
 
     const baseIds = new Set<string>();
@@ -1060,7 +1124,53 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
     });
   }
 
-  // 10. Immutable SemVer revision endpoint: /v0.1/contracts/<slug>/<semver>/(contract|tck).json
+  // 10a. Published SemVer revisions list for a channel: /v0.1/contracts/<slug>/versions.json
+  const versMatch = pathname.match(/^\/v0\.1\/contracts\/([^/]+)\/versions\.json$/);
+  if (versMatch) {
+    const slug = versMatch[1];
+    const contractId = slug.replace(/__/g, '/');
+    const revRows = await env.DB.prepare(
+      'SELECT contract_id, version, r2_contract_key, r2_tck_key, contract_sha256, tck_sha256, publisher, trust, status, published_at FROM contract_revisions WHERE contract_id = ?',
+    )
+      .bind(contractId)
+      .all<{
+        contract_id: string;
+        version: string;
+        r2_contract_key: string;
+        r2_tck_key: string | null;
+        contract_sha256: string;
+        tck_sha256: string | null;
+        publisher: string;
+        trust: string;
+        status: string;
+        published_at: string;
+      }>();
+    const list = [...(revRows.results || [])].sort((a, b) => compareSemver(b.version, a.version));
+    if (list.length === 0) {
+      return jsonResponse(request, { ok: false, error: `No revisions published for contract "${contractId}"` }, 404);
+    }
+    const latest = list[0].version;
+    const latestStable = list.find((r) => !r.version.includes('-'))?.version || null;
+    return jsonResponse(request, {
+      spiVersion: SPI_VERSION,
+      contract: contractId,
+      latest,
+      latestStable,
+      versions: list.map((r) => ({
+        version: r.version,
+        status: r.status,
+        trust: r.trust,
+        publisher: r.publisher,
+        publishedAt: r.published_at,
+        contractUrl: `/v0.1/contracts/${slug}/${r.version}/contract.json`,
+        contractSha256: r.contract_sha256,
+        tckUrl: r.r2_tck_key ? `/v0.1/contracts/${slug}/${r.version}/tck.json` : null,
+        tckSha256: r.tck_sha256,
+      })),
+    });
+  }
+
+  // 10b. Immutable SemVer revision endpoint: /v0.1/contracts/<slug>/<semver>/(contract|tck).json
   const immMatch = pathname.match(/^\/v0\.1\/contracts\/([^/]+)\/(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\/(contract|tck)\.json$/);
   if (immMatch) {
     const [, slug, version, fileKind] = immMatch;
@@ -1125,16 +1235,28 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
     for (const item of body.items || []) {
       const res = await upsertCatalogItem(env, item);
       if (item.kind === 'contract') {
-        // Also archive immutable SemVer copy in R2 + contract_revisions
+        // Also archive immutable SemVer contract copy in R2 + contract_revisions
         const slug = contractSlug(item.itemId);
         const rev = item.revision || '1.0.0';
         const immKey = `contracts/${slug}/${rev}/contract.json`;
         await env.ARTIFACTS.put(immKey, item.rawContent, { httpMetadata: { contentType: 'application/json; charset=utf-8' } });
         await env.DB.prepare(
-          `INSERT OR IGNORE INTO contract_revisions (contract_id, version, r2_contract_key, contract_sha256, publisher, trust, status, published_at)
-           VALUES (?, ?, ?, ?, 'open-harness-spi', 'official', 'stable', ?)`,
+          `INSERT INTO contract_revisions (contract_id, version, r2_contract_key, contract_sha256, publisher, trust, status, published_at)
+           VALUES (?, ?, ?, ?, 'open-harness-spi', 'official', 'stable', ?)
+           ON CONFLICT(contract_id, version) DO UPDATE SET r2_contract_key=excluded.r2_contract_key, contract_sha256=excluded.contract_sha256`,
         )
           .bind(item.itemId, rev, immKey, res.sha256, new Date().toISOString())
+          .run();
+      } else if (item.kind === 'tck') {
+        // Archive immutable SemVer TCK copy in R2 and link into contract_revisions
+        const slug = contractSlug(item.itemId);
+        const rev = item.revision || '1.0.0';
+        const immTckKey = `contracts/${slug}/${rev}/tck.json`;
+        await env.ARTIFACTS.put(immTckKey, item.rawContent, { httpMetadata: { contentType: 'application/json; charset=utf-8' } });
+        await env.DB.prepare(
+          `UPDATE contract_revisions SET r2_tck_key = ?, tck_sha256 = ? WHERE contract_id = ? AND version = ?`,
+        )
+          .bind(immTckKey, res.sha256, item.itemId, rev)
           .run();
       }
       seededItems += 1;
@@ -1143,7 +1265,7 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
     await env.DB.prepare(
       'INSERT INTO changelog_events (id, event_type, contract_id, version, trust, summary, actor, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     )
-      .bind(crypto.randomUUID(), 'core.seeded', null, '0.1.0', 'official', `Seeded ${seededItems} official core catalog artifacts (${vectorizedCount} vectorized)`, 'admin', new Date().toISOString())
+      .bind(crypto.randomUUID(), 'core.seeded', null, CATALOG_VERSION, 'official', `Seeded ${seededItems} official core catalog artifacts (${vectorizedCount} vectorized)`, 'admin', new Date().toISOString())
       .run();
     logInfo('core catalog seeded', { seededItems, vectorizedCount });
     return jsonResponse(request, { ok: true, seededItems, vectorizedCount });
@@ -1162,6 +1284,13 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
     }
     const sv = parseSemver(String(contract.version || ''));
     if (!sv) return jsonResponse(request, { ok: false, error: 'Invalid SemVer contract.version' }, 400);
+    if (!contractVersionMatchesChannel(contract.id, sv.raw)) {
+      return jsonResponse(
+        request,
+        { ok: false, error: `Contract version "${sv.raw}" does not match compatibility-epoch channel "${contract.id}"` },
+        400,
+      );
+    }
 
     const ns = classifyNamespace(contract.id);
     if (ns.tier === 'core' && !auth.isAdmin) {
@@ -1196,11 +1325,12 @@ async function handleApiRoute(request: Request, env: WorkerEnv, url: URL): Promi
         const prevContract = JSON.parse(await prevObj.text()) as Record<string, unknown>;
         const breaking = checkBreakingChanges(prevContract, contract);
         if (breaking.length > 0) {
+          const nextChannel = ns.preReleaseChannel ? `@0.${(ns.minor ?? 0) + 1}` : `@${ns.major + 1}`;
           return jsonResponse(
             request,
             {
               ok: false,
-              error: `Breaking changes detected against ${contract.id} v${prevRow.revision}; bump contract major to @${ns.major + 1}`,
+              error: `Breaking changes detected against ${contract.id} v${prevRow.revision}; bump contract compatibility epoch to ${nextChannel}`,
               breaking,
             },
             422,

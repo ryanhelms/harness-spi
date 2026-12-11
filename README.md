@@ -1,6 +1,6 @@
 # Harness SPI — Open Service Provider Interface for AI Coding Harnesses
 
-**Harness SPI** (`v0.1`) is a vendor-neutral, polyglot **Plugin-to-Plugin IoC / DI, Extension Point, Pipeline, IPC, and Typed Event** specification, AI-optimized Cloudflare edge registry (`https://harness-spi.helms.ai`), zero-dependency reference runtime, TCK conformance runner, and SEP-1865 MCP Apps Studio.
+**Harness SPI** (`v0.2`) is a vendor-neutral, polyglot **Plugin-to-Plugin IoC / DI, Extension Point, Pipeline, IPC, and Typed Event** specification, AI-optimized Cloudflare edge registry (`https://harness-spi.helms.ai`), zero-dependency reference runtime with **Hybrid Compatibility-Epoch Channels (`@<major>` / `@0.<minor>`) + First-Class SemVer (`contractVersion` / `contractRange`)**, exact-revision TCK conformance runner, and SEP-1865 MCP Apps Studio.
 
 ## Install
 

@@ -10,37 +10,50 @@ import {
 } from '../lib/contracts-lifecycle.mjs';
 import { classifyContractNamespace, isValidContractId } from '../lib/paths.mjs';
 
-test('contract namespace classification supports bare core, @org, reverse-DNS domain, and local drafts', () => {
+test('contract namespace classification supports bare core, @org, reverse-DNS domain, local drafts, and 0.x channels', () => {
   assert.deepEqual(classifyContractNamespace('harness-discovery@1'), {
     id: 'harness-discovery@1',
     tier: 'core',
     owner: null,
     name: 'harness-discovery',
+    epoch: '1',
     major: 1,
+    minor: null,
+    preReleaseChannel: false,
   });
   assert.deepEqual(classifyContractNamespace('@acme/ticket-context@2'), {
     id: '@acme/ticket-context@2',
     tier: 'org',
     owner: '@acme',
     name: 'ticket-context',
+    epoch: '2',
     major: 2,
+    minor: null,
+    preReleaseChannel: false,
   });
   assert.deepEqual(classifyContractNamespace('acme.com/deploy-gate@1'), {
     id: 'acme.com/deploy-gate@1',
     tier: 'domain',
     owner: 'acme.com',
     name: 'deploy-gate',
+    epoch: '1',
     major: 1,
+    minor: null,
+    preReleaseChannel: false,
   });
-  assert.deepEqual(classifyContractNamespace('local/my-experiment@1'), {
-    id: 'local/my-experiment@1',
+  assert.deepEqual(classifyContractNamespace('local/my-experiment@0.2'), {
+    id: 'local/my-experiment@0.2',
     tier: 'local',
     owner: 'local',
     name: 'my-experiment',
-    major: 1,
+    epoch: '0.2',
+    major: 0,
+    minor: 2,
+    preReleaseChannel: true,
   });
   assert.equal(isValidContractId('../escape@1'), false);
   assert.equal(isValidContractId('BadUpper@1'), false);
+  assert.equal(isValidContractId('local/bad@0'), false);
 });
 
 test('contract init, lint, and SemVer breaking-change diff enforce compatibility rules cleanly', () => {
