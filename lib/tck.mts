@@ -475,9 +475,9 @@ export class SpiTckRunner {
         lastOut = await container.invokeDescriptor(entry, check.op, params);
         if (check.expectOk) {
           if (!lastOut.ok) {
-            if (check.optional && lastOut.error?.code === 'UNSUPPORTED_OP') {
+            if (check.optional && !check.whenFeature && lastOut.error?.code === 'UNSUPPORTED_OP') {
               skipped = true;
-              skipReason = `Skipped (optional check "${check.id}" returned UNSUPPORTED_OP)`;
+              skipReason = `Skipped (optional operation "${check.op}" returned UNSUPPORTED_OP)`;
               break;
             }
             passed = false;

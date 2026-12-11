@@ -55,6 +55,8 @@ export interface HarnessInfo {
   readonly id?: string;
   readonly configDir?: string;
   readonly adapter?: string;
+  readonly metadata?: Record<string, unknown>;
+  /** @deprecated Use generic `adapter` and `metadata` instead. Retained for backward compatibility. */
   readonly rulebookAdapter?: string | null;
   readonly binaryVersion?: string | null;
   readonly version?: string | null;
@@ -139,6 +141,74 @@ export interface ContextProviderV1
     Record<string, Record<string, unknown>>
   > {}
 
+export interface AgentMessagingRoom {
+  readonly id: string;
+  readonly name?: string | null;
+  readonly topic?: string | null;
+  readonly memberCount?: number | null;
+  readonly members?: readonly string[];
+  readonly createdAt?: string | null;
+}
+
+export interface AgentMessagingRoomsParams {
+  readonly includeArchived?: boolean;
+  readonly limit?: number;
+}
+
+export interface AgentMessagingRoomsResult {
+  readonly rooms: readonly AgentMessagingRoom[];
+}
+
+export type AgentMessagingPeerStatus = 'online' | 'idle' | 'offline' | 'unknown';
+
+export interface AgentMessagingPeer {
+  readonly id: string;
+  readonly name?: string | null;
+  readonly harness?: string | null;
+  readonly status?: AgentMessagingPeerStatus;
+  readonly rooms?: readonly string[];
+  readonly lastSeenAt?: string | null;
+}
+
+export interface AgentMessagingPeersParams {
+  readonly room?: string | null;
+  readonly status?: 'online' | 'idle' | 'offline' | 'all';
+  readonly limit?: number;
+}
+
+export interface AgentMessagingPeersResult {
+  readonly peers: readonly AgentMessagingPeer[];
+}
+
+export interface AgentMessagingAckParams {
+  readonly messageId: string;
+  readonly identity?: string | null;
+  readonly status?: 'handled' | 'rejected' | 'deferred';
+  readonly note?: string | null;
+}
+
+export interface AgentMessagingAckResult {
+  readonly acknowledged: boolean;
+  readonly messageId: string;
+  readonly acknowledgedAt?: string | null;
+}
+
+export interface AgentMessagingWebhookVerifyParams {
+  readonly payload: string;
+  readonly signature: string;
+  readonly timestamp?: string | null;
+  readonly headers?: Record<string, string>;
+  readonly secretRef?: string | null;
+  readonly maxSkewSeconds?: number;
+}
+
+export interface AgentMessagingWebhookVerifyResult {
+  readonly valid: boolean;
+  readonly reason?: string | null;
+  readonly verifiedAt?: string | null;
+  readonly keyId?: string | null;
+}
+
 export interface AgentMessagingV1
   extends SpiContractDef<
     'agent-messaging@1',
@@ -150,6 +220,10 @@ export interface AgentMessagingV1
       >;
       inbox: SpiOperationDef<{ limit?: number }, { messages: Array<Record<string, unknown>> }>;
       status: SpiOperationDef<Record<string, never>, { connected: boolean; identity?: string | null; transport?: string }>;
+      rooms: SpiOperationDef<AgentMessagingRoomsParams, AgentMessagingRoomsResult>;
+      peers: SpiOperationDef<AgentMessagingPeersParams, AgentMessagingPeersResult>;
+      ack: SpiOperationDef<AgentMessagingAckParams, AgentMessagingAckResult>;
+      'webhook-verify': SpiOperationDef<AgentMessagingWebhookVerifyParams, AgentMessagingWebhookVerifyResult>;
     },
     {
       'message.received': { id: string; from: string; room?: string; body?: string };
