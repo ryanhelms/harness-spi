@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   Button,
   CodeBlock,
@@ -17,6 +17,7 @@ import type { FederatedDomainView, GuideTabId, WellKnownManifest } from '../type
 import s from '../registry.module.css';
 
 export interface PublishAndSelfHostGuideProps {
+  readonly initialTab?: GuideTabId;
   readonly onDomainRegistered?: (domain: FederatedDomainView) => void;
 }
 
@@ -43,8 +44,12 @@ const STATIC_MANIFEST_EXAMPLE = `{
   }
 }`;
 
-export function PublishAndSelfHostGuide({ onDomainRegistered }: PublishAndSelfHostGuideProps) {
-  const [tab, setTab] = useState<GuideTabId>('publish-org');
+export function PublishAndSelfHostGuide({ initialTab, onDomainRegistered }: PublishAndSelfHostGuideProps) {
+  const [tab, setTab] = useState<GuideTabId>(initialTab ?? 'publish-org');
+
+  useEffect(() => {
+    if (initialTab) setTab(initialTab);
+  }, [initialTab]);
   const [wellKnownUrl, setWellKnownUrl] = useState('https://');
   const [validating, setValidating] = useState(false);
   const [registering, setRegistering] = useState(false);

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { App } from './App';
 import { resolveVersionMeta } from '../scripts/resolve-version.mjs';
@@ -32,6 +32,25 @@ describe('Plugin site template', () => {
     fireEvent.click(docsLinks[0]!);
     expect(window.location.pathname).toBe('/docs');
     expect(screen.getByRole('heading', { level: 1, name: /documentation/i })).toBeInTheDocument();
+  });
+
+  it('exposes the native Registry header link, heroExtraAction, and renders /registry routes', () => {
+    const { unmount } = render(<App meta={TEST_META} />);
+    const nav = screen.getByRole('navigation', { name: 'Primary' });
+    const registryNavLink = within(nav).getByRole('link', { name: 'Registry' });
+    expect(registryNavLink).toHaveAttribute('href', '/registry');
+
+    const heroCta = screen.getByRole('link', { name: 'Explore Live Registry' });
+    expect(heroCta).toHaveAttribute('href', '/registry');
+
+    fireEvent.click(registryNavLink);
+    expect(window.location.pathname).toBe('/registry');
+    expect(screen.getByRole('heading', { level: 1, name: /harness spi registry/i })).toBeInTheDocument();
+
+    unmount();
+    window.history.replaceState(null, '', '/registry/federation');
+    render(<App meta={TEST_META} />);
+    expect(screen.getByRole('tab', { name: /Federated Domains/i })).toHaveAttribute('aria-selected', 'true');
   });
 
   it('switches harness install commands when selecting another tab', () => {

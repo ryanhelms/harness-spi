@@ -397,28 +397,3 @@
 .inlineLink:hover {
   text-decoration: underline;
 }
-
-.landingRegistryStrip {
-  border-bottom: var(--line-width) solid var(--line-100);
-  background: var(--bg-200);
-}
-
-.landingRegistryInner {
-  max-width: var(--max);
-  margin: 0 auto;
-  padding: var(--space-2) var(--space-4);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2-5);
-}
-
-.landingRegistryCopy {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  font-size: var(--font-size-small);
-  color: var(--text-200);
-}

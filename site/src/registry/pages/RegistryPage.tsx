@@ -27,6 +27,7 @@ import { RegistryStatsBand } from '../organisms/RegistryStatsBand';
 import type {
   FederatedDomainView,
   FeedEventView,
+  GuideTabId,
   ProviderAttestationView,
   RegistryTabId,
   SearchFilters,
@@ -53,6 +54,7 @@ const DEFAULT_FILTERS: SearchFilters = {
 
 export function RegistryPage({ initialTab = 'catalog' }: RegistryPageProps = {}) {
   const [activeTab, setActiveTab] = useState<RegistryTabId>(initialTab);
+  const [publishGuideTab, setPublishGuideTab] = useState<GuideTabId>('publish-org');
   const [manifest, setManifest] = useState<WellKnownManifest | null>(null);
   const [manifestError, setManifestError] = useState<string | null>(null);
 
@@ -324,13 +326,19 @@ export function RegistryPage({ initialTab = 'catalog' }: RegistryPageProps = {})
             loading={domainsLoading}
             error={domainsError}
             onRefresh={() => void loadDomains()}
-            onOpenRegisterGuide={() => setActiveTab('publish')}
+            onOpenRegisterGuide={() => {
+              setPublishGuideTab('federate-domain');
+              setActiveTab('publish');
+            }}
           />
         )}
 
         {activeTab === 'publish' && (
           <div className={s.tabPanelBody}>
-            <PublishAndSelfHostGuide onDomainRegistered={handleDomainRegistered} />
+            <PublishAndSelfHostGuide
+              initialTab={publishGuideTab}
+              onDomainRegistered={handleDomainRegistered}
+            />
           </div>
         )}
 

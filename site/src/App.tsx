@@ -1,7 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  Badge,
-  Button,
   PluginSiteTemplate,
   SiteFooter,
   SiteHeader,
@@ -19,7 +17,6 @@ import docsBundle from 'virtual:plugin-docs';
 import rawConfig from '../plugin.site.json';
 import { RegistryPage } from './registry/pages/RegistryPage';
 import type { RegistryTabId } from './registry/types';
-import s from './registry/registry.module.css';
 import type { PluginSiteConfig, PluginVersionMeta } from './types';
 
 const siteConfig = rawConfig as PluginSiteConfig;
@@ -121,12 +118,12 @@ export function App({ config = siteConfig, meta, docs = docsBundle }: AppProps =
     ];
     if (hasDocs) {
       links.push({ label: 'Documentation', href: '/docs' });
-      links.push({ label: 'llms.txt', href: '/llms.txt' });
+      links.push({ label: 'llms.txt', href: '/llms.txt', reload: true });
     }
     links.push(
-      { label: '.well-known/harness-spi.json', href: '/.well-known/harness-spi.json' },
+      { label: '.well-known/harness-spi.json', href: '/.well-known/harness-spi.json', reload: true },
       { label: 'Source repository', href: config.repository, external: true },
-      { label: 'version.json', href: '/version.json' },
+      { label: 'version.json', href: '/version.json', reload: true },
     );
     return links;
   }, [hasDocs, config.repository]);
@@ -174,27 +171,6 @@ export function App({ config = siteConfig, meta, docs = docsBundle }: AppProps =
 
   return (
     <>
-      {!isDocs && (
-        <aside className={s.landingRegistryStrip} aria-label="Live SPI Registry">
-          <div className={s.landingRegistryInner}>
-            <div className={s.landingRegistryCopy}>
-              <Badge tone="brand">Live Edge Registry</Badge>
-              <span>
-                Browse contracts, SemVer revision archives, TCK-attested providers, and federated domains.
-              </span>
-            </div>
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              tone="brand"
-              onClick={() => navigate('/registry')}
-            >
-              Explore Live Registry →
-            </Button>
-          </div>
-        </aside>
-      )}
       <PluginSiteTemplate
         config={config}
         meta={versionMeta}
@@ -203,6 +179,12 @@ export function App({ config = siteConfig, meta, docs = docsBundle }: AppProps =
         isDocsView={isDocs}
         onNavigate={navigate}
         onSearchClick={hasDocs ? () => setSearchOpen(true) : undefined}
+        extraNavLinks={[{ label: 'Registry', href: '/registry', active: false }]}
+        extraFooterLinks={[
+          { label: 'Live SPI Registry', href: '/registry' },
+          { label: '.well-known/harness-spi.json', href: '/.well-known/harness-spi.json', reload: true },
+        ]}
+        heroExtraAction={{ label: 'Explore Live Registry', href: '/registry' }}
         docsView={
           <DocsBrowser
             manifest={docs.manifest}

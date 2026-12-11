@@ -392,10 +392,13 @@ describe('RegistryPage & /registry routing', () => {
     vi.unstubAllGlobals();
   });
 
-  it('navigates from landing page CTA to /registry and renders SiteHeader + RegistryPage', async () => {
+  it('navigates from landing page header and CTA to /registry and renders SiteHeader + RegistryPage', async () => {
     render(<App />);
-    const exploreBtn = screen.getByRole('button', { name: /explore live registry/i });
-    fireEvent.click(exploreBtn);
+    const exploreLink = screen.getByRole('link', { name: /explore live registry/i });
+    expect(exploreLink).toHaveAttribute('href', '/registry');
+
+    const landingNav = screen.getByRole('navigation', { name: 'Primary' });
+    fireEvent.click(within(landingNav).getByRole('link', { name: 'Registry' }));
 
     expect(window.location.pathname).toBe('/registry');
     await waitFor(() => {
@@ -521,5 +524,20 @@ describe('RegistryPage & /registry routing', () => {
     await waitFor(() => {
       expect(screen.getByText(/Published harness-discovery@1 v1\.1\.0/i)).toBeInTheDocument();
     });
+  });
+
+  it('opens the Federate Domain sub-tab directly when clicking Register domain from Federated Domains', async () => {
+    render(<RegistryPage />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: /Federated Domains/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: /Federated Domains/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Register domain/i }));
+
+    expect(screen.getByRole('tab', { name: /Publish & Self-Host/i })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'Federate Domain' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByLabelText('Well-Known Manifest URL')).toBeInTheDocument();
   });
 });
