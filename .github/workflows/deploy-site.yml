@@ -110,8 +110,13 @@ jobs:
             --message "Deploy ${PLUGIN_NAME} v${PLUGIN_VERSION} (${SHORT_SHA})"
 
       - name: Seed official core catalog into D1 + R2 + Vectorize v2 (when REGISTRY_ADMIN_TOKEN is configured)
-        if: github.event_name != 'pull_request' && secrets.REGISTRY_ADMIN_TOKEN != ''
+        if: github.event_name != 'pull_request'
         env:
           REGISTRY_ADMIN_TOKEN: ${{ secrets.REGISTRY_ADMIN_TOKEN }}
           HARNESS_SPI_SEED_URL: https://harness-spi.helms.ai
-        run: node site/scripts/seed-registry.mjs
+        run: |
+          if [ -n "$REGISTRY_ADMIN_TOKEN" ]; then
+            node site/scripts/seed-registry.mjs
+          else
+            echo "Skipping registry seed (REGISTRY_ADMIN_TOKEN secret not set yet)."
+          fi
