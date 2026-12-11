@@ -7,13 +7,25 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 
-type StudioTab = 'explorer' | 'graph' | 'constructor' | 'tck';
+type StudioTab = 'explorer' | 'graph' | 'playground' | 'constructor' | 'tck';
+
+interface PlaygroundHistoryItem {
+  readonly id: number;
+  readonly contract: string;
+  readonly op: string;
+  readonly provider: string;
+  readonly ok: boolean;
+  readonly durationMs: number;
+  readonly params: Record<string, unknown>;
+  readonly invocation: any;
+}
 
 interface StudioState {
   tab: StudioTab;
   focusContract: string;
   catalog: any;
   contractDetail: any;
+  contractCache: Record<string, any>;
   baseObjectDetail: any;
   baseObjectLang: string;
   searchQuery: string;
@@ -21,6 +33,22 @@ interface StudioState {
   providers: any;
   explain: any;
   explainRange: string;
+  // Interactive Playground & Implementation Swapper state
+  playgroundContract: string;
+  playgroundOp: string;
+  playgroundProvider: string;
+  playgroundRange: string;
+  playgroundParamsText: string;
+  playgroundParamsError: string | null;
+  playgroundUseMock: boolean;
+  playgroundMockText: string;
+  playgroundCompareIds: string[];
+  playgroundValidateOutput: boolean;
+  playgroundLastRun: any;
+  playgroundPrevRun: any;
+  playgroundComparison: any;
+  playgroundHistory: PlaygroundHistoryItem[];
+  // Constructor & TCK state
   constructForm: { contract: string; role: string; lang: string; transport: string; pluginName: string };
   constructPlan: any;
   tckContract: string;
@@ -32,13 +60,16 @@ interface StudioState {
   loading: boolean;
 }
 
-const app = new App({ name: 'Harness SPI Studio', version: '0.4.0' }, {});
+const app = new App({ name: 'Harness SPI Studio', version: '0.5.0' }, {});
+
+let historySeq = 1;
 
 const state: StudioState = {
   tab: 'explorer',
   focusContract: 'harness-discovery@1',
   catalog: null,
   contractDetail: null,
+  contractCache: {},
   baseObjectDetail: null,
   baseObjectLang: 'ts',
   searchQuery: '',
@@ -46,6 +77,24 @@ const state: StudioState = {
   providers: null,
   explain: null,
   explainRange: '',
+  playgroundContract: 'harness-discovery@1',
+  playgroundOp: 'detect',
+  playgroundProvider: 'auto',
+  playgroundRange: '',
+  playgroundParamsText: JSON.stringify({ scope: 'global' }, null, 2),
+  playgroundParamsError: null,
+  playgroundUseMock: false,
+  playgroundMockText: JSON.stringify(
+    { detectedIds: ['claude', 'codex'], harnesses: { claude: { configDir: '~/.claude', adapter: 'claude' } }, updatedAt: null },
+    null,
+    2,
+  ),
+  playgroundCompareIds: [],
+  playgroundValidateOutput: true,
+  playgroundLastRun: null,
+  playgroundPrevRun: null,
+  playgroundComparison: null,
+  playgroundHistory: [],
   constructForm: { contract: 'harness-discovery@1', role: 'provider', lang: 'ts', transport: 'exec', pluginName: '' },
   constructPlan: null,
   tckContract: 'harness-discovery@1',
@@ -67,6 +116,131 @@ function esc(str: unknown): string {
 
 function setStatus(msg: string): void {
   state.statusMsg = msg;
+  render();
+}
+
+function sampleParamsForOp(contractId: string, opName: string, opDef?: any): Record<string, unknown> {
+  if (contractId === 'harness-discovery@1') {
+    if (opName === 'detect') return { scope: 'global' };
+    if (opName === 'resolve-homes') return {};
+    if (opName === 'get-harness') return { id: 'claude' };
+    if (opName === 'scan') return { scope: 'global' };
+  }
+  if (contractId === 'policy-guard@1') {
+    if (opName === 'evaluate-command') return { command: 'git status', cwd: '.', harness: 'claude' };
+    if (opName === 'evaluate-network') return { url: 'https://example.com', method: 'GET', harness: 'claude' };
+    if (opName === 'evaluate-file-write') return { path: 'README.md', harness: 'claude' };
+  }
+  if (contractId === 'context-provider@1' && opName === 'collect') {
+    return { repoRoot: '.', harness: 'claude', maxTokens: 1500 };
+  }
+  if (contractId === 'agent-messaging@1' && opName === 'send') {
+    return { to: 'codex', body: 'Hello from Harness SPI Studio Playground' };
+  }
+  const props = opDef?.inputSchema?.properties || {};
+  const sample: Record<string, unknown> = {};
+  for (const [k, def] of Object.entries<any>(props)) {
+    if (def?.default !== undefined) sample[k] = def.default;
+    else if (Array.isArray(def?.enum) && def.enum.length > 0) sample[k] = def.enum[0];
+    else if ((opDef?.inputSchema?.required || []).includes(k)) {
+      const t = Array.isArray(def?.type) ? def.type[0] : def?.type;
+      if (t === 'boolean') sample[k] = true;
+      else if (t === 'number' || t === 'integer') sample[k] = 1;
+      else if (t === 'array') sample[k] = [];
+      else if (t === 'object') sample[k] = {};
+      else sample[k] = `sample-${k}`;
+    }
+  }
+  return sample;
+}
+
+function sampleOutputForOp(contractId: string, opName: string, opDef?: any): Record<string, unknown> {
+  if (contractId === 'harness-discovery@1') {
+    if (opName === 'detect') {
+      return {
+        detectedIds: ['claude', 'cursor'],
+        harnesses: {
+          claude: { configDir: '~/.claude', adapter: 'claude' },
+          cursor: { configDir: '~/.cursor', adapter: 'cursor' },
+        },
+        updatedAt: null,
+      };
+    }
+    if (opName === 'resolve-homes') return { homes: { claude: '~/.claude', cursor: '~/.cursor' }, updatedAt: null };
+    if (opName === 'get-harness') return { harness: { id: 'claude', configDir: '~/.claude', adapter: 'claude' } };
+  }
+  if (contractId === 'policy-guard@1') {
+    return { decision: 'allow', reason: 'Mock stage approved', ruleId: 'mock-allow-1' };
+  }
+  if (contractId === 'harness-catalog@1') {
+    return { definitions: [{ id: 'mock-ide', name: 'Mock AI IDE', vendor: 'Sandbox' }] };
+  }
+  if (contractId === 'context-provider@1') {
+    return { items: [{ id: 'mock-ctx', priority: 100, tokens: 42, markdown: '# Mock Context\nReady.' }] };
+  }
+  if (contractId === 'agent-messaging@1') {
+    if (opName === 'status') return { connected: true, identity: 'mock-agent', transport: 'mock' };
+    if (opName === 'send') return { delivered: true, messageId: 'msg_mock_1' };
+  }
+  const props = opDef?.outputSchema?.properties || {};
+  const sample: Record<string, unknown> = {};
+  for (const [k, def] of Object.entries<any>(props)) {
+    if (Array.isArray(def?.enum) && def.enum.length > 0) sample[k] = def.enum[0];
+    else {
+      const t = Array.isArray(def?.type) ? def.type[0] : def?.type;
+      if (t === 'array') sample[k] = [];
+      else if (t === 'object') sample[k] = {};
+      else if (t === 'boolean') sample[k] = true;
+      else if (t === 'number' || t === 'integer') sample[k] = 0;
+      else sample[k] = 'mock';
+    }
+  }
+  return Object.keys(sample).length > 0 ? sample : { ok: true };
+}
+
+function syncPlaygroundCompareSelection(): void {
+  const registered: string[] = (state.providers?.providers || [])
+    .filter((p: any) => p.contract === state.playgroundContract)
+    .map((p: any) => String(p.id));
+  state.playgroundCompareIds = state.playgroundCompareIds.filter((id) => registered.includes(id));
+  if (state.playgroundCompareIds.length === 0 && registered.length > 0) {
+    state.playgroundCompareIds = [...registered];
+  }
+}
+
+function selectPlaygroundOp(contractId: string, opName: string, resetSample = true): void {
+  state.playgroundContract = contractId;
+  state.playgroundOp = opName;
+  const spec = state.contractCache[contractId] || (state.contractDetail?.id === contractId ? state.contractDetail : null);
+  const opDef = spec?.operations?.[opName];
+  if (resetSample) {
+    state.playgroundParamsText = JSON.stringify(sampleParamsForOp(contractId, opName, opDef), null, 2);
+    state.playgroundParamsError = null;
+    state.playgroundMockText = JSON.stringify(sampleOutputForOp(contractId, opName, opDef), null, 2);
+  }
+  syncPlaygroundCompareSelection();
+}
+
+async function ensureContractLoaded(contractId: string): Promise<any> {
+  if (state.contractCache[contractId]) return state.contractCache[contractId];
+  const out = await callTool('spi_contract_get', { contract: contractId });
+  if (out?.contract) {
+    state.contractCache[contractId] = out.contract;
+    if (contractId === state.focusContract) state.contractDetail = out.contract;
+    return out.contract;
+  }
+  return null;
+}
+
+async function switchPlaygroundContract(contractId: string, preferredProvider?: string): Promise<void> {
+  state.playgroundContract = contractId;
+  state.focusContract = contractId;
+  if (preferredProvider) state.playgroundProvider = preferredProvider;
+  else state.playgroundProvider = 'auto';
+  const spec = await ensureContractLoaded(contractId);
+  const ops = Object.keys(spec?.operations || {});
+  const firstOp = ops[0] || 'detect';
+  selectPlaygroundOp(contractId, firstOp, true);
   render();
 }
 
@@ -94,9 +268,16 @@ async function hydrateAll(): Promise<void> {
   if (data?.providers) state.providers = data.providers;
   if (data?.explain) state.explain = data.explain;
   if (state.focusContract) {
-    const c = await callTool('spi_contract_get', { contract: state.focusContract });
-    if (c?.contract) state.contractDetail = c.contract;
+    const spec = await ensureContractLoaded(state.focusContract);
+    if (spec) {
+      state.contractDetail = spec;
+      const ops = Object.keys(spec.operations || {});
+      if (state.playgroundContract === state.focusContract && ops.length > 0 && !ops.includes(state.playgroundOp)) {
+        selectPlaygroundOp(state.focusContract, ops[0]!, true);
+      }
+    }
   }
+  syncPlaygroundCompareSelection();
   render();
 }
 
@@ -107,15 +288,55 @@ function ingestToolPayload(sc: any): void {
     state.focusContract = sc.focusContract;
     state.constructForm.contract = sc.focusContract;
     state.tckContract = sc.focusContract;
+    state.playgroundContract = sc.focusContract;
   }
   if (sc.catalog) state.catalog = sc.catalog;
-  if (sc.contract) state.contractDetail = sc.contract;
+  if (sc.contract) {
+    state.contractDetail = sc.contract;
+    if (sc.contract.id) state.contractCache[sc.contract.id] = sc.contract;
+  }
   if (sc.search) state.searchResults = sc.search;
   if (sc.providers) state.providers = sc.providers;
   if (sc.explain) state.explain = sc.explain;
+  if (sc.invocation) {
+    state.playgroundPrevRun = state.playgroundLastRun;
+    state.playgroundLastRun = sc.invocation;
+    state.playgroundComparison = null;
+    if (sc.invocation.contract) state.playgroundContract = sc.invocation.contract;
+    if (sc.invocation.op) state.playgroundOp = sc.invocation.op;
+    if (sc.invocation.params) state.playgroundParamsText = JSON.stringify(sc.invocation.params, null, 2);
+  }
+  if (sc.comparison) {
+    state.playgroundComparison = sc.comparison;
+    if (sc.comparison.contract) state.playgroundContract = sc.comparison.contract;
+    if (sc.comparison.op) state.playgroundOp = sc.comparison.op;
+    if (sc.comparison.params) state.playgroundParamsText = JSON.stringify(sc.comparison.params, null, 2);
+  }
   if (sc.plan) state.constructPlan = sc.plan;
   if (sc.tck) state.tckResult = sc.tck;
+  syncPlaygroundCompareSelection();
   render();
+}
+
+function diffShallowKeys(a: unknown, b: unknown): { identical: boolean; changed: string[]; added: string[]; removed: string[] } {
+  const sA = JSON.stringify(a);
+  const sB = JSON.stringify(b);
+  if (sA === sB) return { identical: true, changed: [], added: [], removed: [] };
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) || Array.isArray(b)) {
+    return { identical: false, changed: ['$'], added: [], removed: [] };
+  }
+  const rA = a as Record<string, unknown>;
+  const rB = b as Record<string, unknown>;
+  const keys = [...new Set([...Object.keys(rA), ...Object.keys(rB)])].sort();
+  const changed: string[] = [];
+  const added: string[] = [];
+  const removed: string[] = [];
+  for (const k of keys) {
+    if (!(k in rA)) added.push(k);
+    else if (!(k in rB)) removed.push(k);
+    else if (JSON.stringify(rA[k]) !== JSON.stringify(rB[k])) changed.push(k);
+  }
+  return { identical: false, changed, added, removed };
 }
 
 function renderExplorer(): string {
@@ -192,7 +413,8 @@ function renderExplorer(): string {
                <pre class="code">${esc(JSON.stringify(c.operations || {}, null, 2))}</pre>
                ${c.aiHints?.constructorRecipe ? `<div class="muted"><strong>AI Recipe:</strong> ${esc(c.aiHints.constructorRecipe)}</div>` : ''}
                <div class="row">
-                 <button class="btn primary" id="btnJumpConstruct">Construct Plugin for ${esc(c.id)}</button>
+                 <button class="btn primary" id="btnJumpPlayground">Test in Playground</button>
+                 <button class="btn" id="btnJumpConstruct">Construct Plugin</button>
                  <button class="btn" id="btnJumpTck">Verify in TCK</button>
                </div>`
             : '<div class="muted">Select a contract on the left to inspect its normative schema, operations, events, and AI hints.</div>'
@@ -256,12 +478,263 @@ function renderGraph(): string {
                 <span class="pill ${p.health?.ok ? 'ok' : 'err'}">${esc(p.health?.status || 'unknown')}</span>
                 <div class="muted">priority=${esc(p.priority)} · features=[${esc((p.features || []).join(', '))}]</div>
               </div>
-              <button class="btn" data-pin-provider="${esc(p.contract)}|${esc(p.id)}">Pin Winner</button>
+              <div class="row">
+                <button class="btn sm" data-try-provider="${esc(p.contract)}|${esc(p.id)}">Test in Playground</button>
+                <button class="btn sm" data-pin-provider="${esc(p.contract)}|${esc(p.id)}">Pin Winner</button>
+              </div>
             </div>`,
           )
           .join('') || '<div class="muted">No providers registered yet under ~/.config/harness-spi/contracts/.</div>'
       }
     </div>
+  `;
+}
+
+function renderPlayground(): string {
+  const allProviders: any[] = state.providers?.providers || [];
+  const contracts = [
+    ...new Set([
+      ...(state.catalog?.contracts || []).map((c: any) => String(c.id)),
+      ...allProviders.map((p: any) => String(p.contract)),
+      state.playgroundContract,
+    ]),
+  ];
+  const spec =
+    state.contractCache[state.playgroundContract] ||
+    (state.contractDetail?.id === state.playgroundContract ? state.contractDetail : null);
+  const opsMap: Record<string, any> = spec?.operations || {};
+  const opNames = Object.keys(opsMap);
+  if (opNames.length > 0 && !opNames.includes(state.playgroundOp)) {
+    state.playgroundOp = opNames[0]!;
+  }
+  const activeOpDef = opsMap[state.playgroundOp];
+  const matchingProviders = allProviders.filter((p) => p.contract === state.playgroundContract);
+  const compareTargetCount =
+    state.playgroundCompareIds.length + (state.playgroundUseMock ? 1 : 0);
+
+  const providerCardsHtml = [
+    `<div class="swap-card ${state.playgroundProvider === 'auto' ? 'active' : ''}">
+      <div class="row">
+        <strong>auto (6-tier DI winner)</strong>
+        <span class="pill">default resolution</span>
+      </div>
+      <button class="btn sm ${state.playgroundProvider === 'auto' ? 'primary' : ''}" data-pg-swap="auto">Swap &amp; Run</button>
+    </div>`,
+    ...matchingProviders.map((p) => {
+      const checked = state.playgroundCompareIds.includes(p.id);
+      const isSelected = state.playgroundProvider === p.id;
+      return `<div class="swap-card ${isSelected ? 'active' : ''}">
+        <div class="row">
+          <input type="checkbox" data-pg-cmp-toggle="${esc(p.id)}" ${checked ? 'checked' : ''} title="Include in side-by-side compare" />
+          <div>
+            <strong>${esc(p.id)}</strong>
+            <span class="pill ok">v${esc(p.contractVersion || '1.0.0')}</span>
+            <span class="pill">${esc(p.transport)}</span>
+            <span class="pill ${p.health?.ok ? 'ok' : 'err'}">${esc(p.health?.status || 'unknown')}</span>
+            <div class="muted">priority=${esc(p.priority ?? 100)} · features=[${esc((p.features || []).join(', '))}]</div>
+          </div>
+        </div>
+        <div class="row">
+          <button class="btn sm ${isSelected ? 'primary' : ''}" data-pg-swap="${esc(p.id)}">Swap &amp; Run</button>
+        </div>
+      </div>`;
+    }),
+    `<div class="swap-card ${state.playgroundProvider === 'inline-mock' ? 'active' : ''}">
+      <div class="row">
+        <input type="checkbox" id="pgToggleMock" ${state.playgroundUseMock ? 'checked' : ''} />
+        <div>
+          <strong>inline-mock (Simulated Swap)</strong>
+          <span class="pill warn">injected static</span>
+          <div class="muted">Test custom mock output against the contract's outputSchema or diff against live providers.</div>
+        </div>
+      </div>
+      <button class="btn sm ${state.playgroundProvider === 'inline-mock' ? 'primary' : ''}" data-pg-swap="inline-mock">Swap &amp; Run Mock</button>
+    </div>`,
+  ].join('');
+
+  // Render Single Invocation Result
+  let resultHtml = '';
+  const run = state.playgroundLastRun;
+  if (run && !state.playgroundComparison) {
+    const inVal = run.validation?.input;
+    const outVal = run.validation?.output;
+    const prev = state.playgroundPrevRun;
+    let swapDiffPill = '';
+    if (prev && prev.contract === run.contract && prev.op === run.op && prev.provider !== run.provider && prev.ok && run.ok) {
+      const d = diffShallowKeys(prev.output, run.output);
+      swapDiffPill = d.identical
+        ? `<span class="pill ok">Identical output to ${esc(prev.provider)}</span>`
+        : `<span class="pill warn">Differs from ${esc(prev.provider)}: ${esc(
+            [
+              d.changed.length ? `changed=[${d.changed.join(', ')}]` : '',
+              d.added.length ? `added=[${d.added.join(', ')}]` : '',
+              d.removed.length ? `removed=[${d.removed.join(', ')}]` : '',
+            ]
+              .filter(Boolean)
+              .join(' · '),
+          )}</span>`;
+    }
+    const canPin = run.provider && !['auto', 'inline-mock', 'builtin-fallback', 'none', 'pipeline'].includes(run.provider) && !String(run.provider).includes(',');
+
+    resultHtml = `
+      <div class="card">
+        <h3>
+          <span>Output: <code>${esc(run.contract)}</code> · <code>${esc(run.op)}</code></span>
+          <span class="row">
+            <span class="pill ${run.ok ? 'ok' : 'err'}">${run.ok ? 'OK' : 'ERROR'}</span>
+            <span class="pill">${esc(run.provider || 'none')}</span>
+            ${run.contractVersion ? `<span class="pill">v${esc(run.contractVersion)}</span>` : ''}
+            ${run.transport ? `<span class="pill">${esc(run.transport)}</span>` : ''}
+            <span class="pill">${esc(run.durationMs ?? 0)}ms</span>
+            ${outVal ? `<span class="pill ${outVal.ok ? 'ok' : 'err'}">${outVal.ok ? 'Output Schema Valid' : 'Output Schema Mismatch'}</span>` : ''}
+            ${inVal && !inVal.ok ? `<span class="pill warn">Input Schema Warning</span>` : ''}
+          </span>
+        </h3>
+        <div class="row">
+          <span class="muted">Tier: <strong>${esc(run.tier || 'n/a')}</strong></span>
+          ${swapDiffPill}
+          ${canPin ? `<button class="btn sm" data-pin-provider="${esc(run.contract)}|${esc(run.provider)}">Pin "${esc(run.provider)}" as Active Binding</button>` : ''}
+        </div>
+        ${inVal && !inVal.ok ? `<div class="pill warn">Input validation: ${esc(inVal.errors.join('; '))}</div>` : ''}
+        ${outVal && !outVal.ok ? `<div class="pill err">Output schema errors: ${esc(outVal.errors.join('; '))}</div>` : ''}
+        ${run.error ? `<pre class="code">${esc(JSON.stringify(run.error, null, 2))}</pre>` : `<pre class="code">${esc(JSON.stringify(run.output, null, 2))}</pre>`}
+      </div>`;
+  }
+
+  // Render Side-by-Side Comparison Matrix
+  const cmp = state.playgroundComparison;
+  if (cmp) {
+    const sum = cmp.summary || {};
+    resultHtml = `
+      <div class="card">
+        <h3>
+          <span>Side-by-Side Swap Comparison: <code>${esc(cmp.contract)}</code> · <code>${esc(cmp.op)}</code></span>
+          <span class="row">
+            <span class="pill ${cmp.ok ? 'ok' : 'err'}">${esc(sum.succeeded ?? 0)}/${esc(sum.total ?? 0)} OK</span>
+            <span class="pill ${sum.identicalOutputs ? 'ok' : 'warn'}">${sum.identicalOutputs ? 'Identical Outputs' : 'Outputs Differ'}</span>
+            ${sum.fastestProvider ? `<span class="pill ok">Fastest: ${esc(sum.fastestProvider)} (${esc(sum.fastestMs)}ms)</span>` : ''}
+            <span class="pill ${sum.allSchemaValid ? 'ok' : 'err'}">${sum.allSchemaValid ? 'All Schema Valid' : 'Schema Violations'}</span>
+          </span>
+        </h3>
+        ${cmp.error ? `<div class="pill err">${esc(cmp.error)}</div>` : ''}
+        <div class="compare-grid">
+          ${(cmp.runs || [])
+            .map((r: any) => {
+              const isBase = r.provider === cmp.baselineProvider;
+              const diff = r.diffFromBaseline || {};
+              const diffLabel = isBase
+                ? '<span class="pill ok">Baseline</span>'
+                : diff.identical
+                  ? '<span class="pill ok">= Identical to baseline</span>'
+                  : `<span class="pill warn">~ Diff: ${esc(
+                      [
+                        diff.changed?.length ? `changed[${diff.changed.join(',')}]` : '',
+                        diff.added?.length ? `+[${diff.added.join(',')}]` : '',
+                        diff.removed?.length ? `-[${diff.removed.join(',')}]` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ') || 'output differs',
+                    )}</span>`;
+              const canPin = r.provider && r.provider !== 'inline-mock';
+              return `<div class="compare-col ${isBase ? 'baseline' : ''}">
+                <div class="row" style="justify-content:space-between">
+                  <strong>${esc(r.provider)}</strong>
+                  <span class="row">
+                    <span class="pill ${r.ok ? 'ok' : 'err'}">${r.ok ? 'OK' : 'ERR'}</span>
+                    <span class="pill">${esc(r.transport || 'n/a')}</span>
+                    <span class="pill">${esc(r.durationMs)}ms</span>
+                  </span>
+                </div>
+                <div class="row">
+                  ${diffLabel}
+                  ${r.schemaValid !== null ? `<span class="pill ${r.schemaValid ? 'ok' : 'err'}">${r.schemaValid ? 'Schema OK' : 'Schema Err'}</span>` : ''}
+                  ${canPin ? `<button class="btn sm" data-pin-provider="${esc(cmp.contract)}|${esc(r.provider)}">Pin Winner</button>` : ''}
+                </div>
+                ${r.schemaErrors?.length ? `<div class="muted" style="color:var(--err)">${esc(r.schemaErrors.join('; '))}</div>` : ''}
+                <pre class="code">${esc(JSON.stringify(r.ok ? r.output : r.error, null, 2))}</pre>
+              </div>`;
+            })
+            .join('')}
+        </div>
+      </div>`;
+  }
+
+  const historyHtml =
+    state.playgroundHistory.length > 0
+      ? `<div class="card">
+          <h3>Recent Swap Runs (${state.playgroundHistory.length})</h3>
+          <div class="row">
+            ${state.playgroundHistory
+              .slice(0, 8)
+              .map(
+                (h) => `<button class="history-chip" data-pg-history="${h.id}">
+                  <span class="pill ${h.ok ? 'ok' : 'err'}">${h.ok ? 'OK' : 'ERR'}</span>
+                  <strong>${esc(h.provider)}</strong>
+                  <span class="muted">${esc(h.op)} · ${h.durationMs}ms</span>
+                </button>`,
+              )
+              .join('')}
+          </div>
+        </div>`
+      : '';
+
+  return `
+    <div class="grid-eq">
+      <div class="card">
+        <h3>
+          <span>1. Contract Operation &amp; Input</span>
+          <button class="btn sm" id="btnPgResetSample">Reset Sample Input</button>
+        </h3>
+        <div class="row">
+          <label>Contract
+            <select id="pgContractSelect">
+              ${contracts.map((cid) => `<option value="${esc(cid)}" ${cid === state.playgroundContract ? 'selected' : ''}>${esc(cid)}</option>`).join('')}
+            </select>
+          </label>
+          <label>Operation
+            ${
+              opNames.length > 0
+                ? `<select id="pgOpSelect">${opNames
+                    .map((op) => `<option value="${esc(op)}" ${op === state.playgroundOp ? 'selected' : ''}>${esc(op)}${opsMap[op]?.required ? ' *' : ''}</option>`)
+                    .join('')}</select>`
+                : `<input id="pgOpInput" value="${esc(state.playgroundOp)}" placeholder="operation name" />`
+            }
+          </label>
+        </div>
+        ${activeOpDef?.summary ? `<div class="muted">${esc(activeOpDef.summary)}</div>` : ''}
+        <label class="muted" for="pgParamsEditor">Input Params (JSON)</label>
+        <textarea id="pgParamsEditor" class="json-editor" spellcheck="false">${esc(state.playgroundParamsText)}</textarea>
+        ${state.playgroundParamsError ? `<div class="pill err">JSON error: ${esc(state.playgroundParamsError)}</div>` : ''}
+        <div class="row">
+          <input id="pgRangeInput" placeholder="Optional SemVer range (e.g. ^1.0.0)" value="${esc(state.playgroundRange)}" style="flex:1" />
+          <label class="row muted" style="gap:4px">
+            <input type="checkbox" id="pgValidateToggle" ${state.playgroundValidateOutput ? 'checked' : ''} />
+            Validate output schema
+          </label>
+        </div>
+        ${
+          state.playgroundUseMock || state.playgroundProvider === 'inline-mock'
+            ? `<label class="muted" for="pgMockEditor">Inline Mock Output JSON (for simulated swap / comparison)</label>
+               <textarea id="pgMockEditor" class="json-editor" spellcheck="false">${esc(state.playgroundMockText)}</textarea>`
+            : ''
+        }
+      </div>
+
+      <div class="card">
+        <h3>
+          <span>2. Swap Contract Implementation (${matchingProviders.length} registered)</span>
+          <span class="pill">Non-destructive swap</span>
+        </h3>
+        <div class="muted">Click <strong>Swap &amp; Run</strong> on any implementation to produce output with your input without changing global bindings, or check 2+ implementations to compare side-by-side.</div>
+        ${providerCardsHtml}
+        <div class="row" style="margin-top:4px">
+          <button class="btn primary" id="btnPgRunSingle">Run Selected (${esc(state.playgroundProvider)})</button>
+          <button class="btn" id="btnPgCompare" ${compareTargetCount === 0 ? 'disabled' : ''}>Swap &amp; Compare (${compareTargetCount})</button>
+        </div>
+      </div>
+    </div>
+    ${resultHtml}
+    ${historyHtml}
   `;
 }
 
@@ -353,11 +826,109 @@ function renderTck(): string {
   `;
 }
 
+function readPlaygroundInputs(): { params: Record<string, unknown>; mockResult?: unknown } | null {
+  const paramsEl = document.getElementById('pgParamsEditor') as HTMLTextAreaElement | null;
+  if (paramsEl) state.playgroundParamsText = paramsEl.value;
+  const mockEl = document.getElementById('pgMockEditor') as HTMLTextAreaElement | null;
+  if (mockEl) state.playgroundMockText = mockEl.value;
+  const rangeEl = document.getElementById('pgRangeInput') as HTMLInputElement | null;
+  if (rangeEl) state.playgroundRange = rangeEl.value.trim();
+
+  let parsedParams: Record<string, unknown> = {};
+  try {
+    const p = JSON.parse(state.playgroundParamsText.trim() || '{}');
+    if (!p || typeof p !== 'object' || Array.isArray(p)) {
+      state.playgroundParamsError = 'Input params must be a JSON object.';
+      render();
+      return null;
+    }
+    parsedParams = p as Record<string, unknown>;
+    state.playgroundParamsError = null;
+  } catch (err) {
+    state.playgroundParamsError = err instanceof Error ? err.message : String(err);
+    render();
+    return null;
+  }
+
+  let parsedMock: unknown = undefined;
+  if (state.playgroundUseMock || state.playgroundProvider === 'inline-mock') {
+    try {
+      parsedMock = JSON.parse(state.playgroundMockText.trim() || '{}');
+    } catch (err) {
+      state.playgroundParamsError = `Mock JSON error: ${err instanceof Error ? err.message : String(err)}`;
+      render();
+      return null;
+    }
+  }
+  return { params: parsedParams, mockResult: parsedMock };
+}
+
+async function executePlaygroundInvoke(providerId: string): Promise<void> {
+  state.playgroundProvider = providerId;
+  if (providerId === 'inline-mock') state.playgroundUseMock = true;
+  const parsed = readPlaygroundInputs();
+  if (!parsed) return;
+  const args: Record<string, unknown> = {
+    contract: state.playgroundContract,
+    op: state.playgroundOp,
+    provider: providerId,
+    params: parsed.params,
+    validate_output: state.playgroundValidateOutput,
+  };
+  if (state.playgroundRange) args.contract_range = state.playgroundRange;
+  if (providerId === 'inline-mock' && parsed.mockResult !== undefined) args.mock_result = parsed.mockResult;
+
+  const out = await callTool('spi_invoke', args);
+  if (out?.invocation) {
+    state.playgroundPrevRun = state.playgroundLastRun;
+    state.playgroundLastRun = out.invocation;
+    state.playgroundComparison = null;
+    state.playgroundHistory.unshift({
+      id: historySeq++,
+      contract: out.invocation.contract || state.playgroundContract,
+      op: out.invocation.op || state.playgroundOp,
+      provider: out.invocation.provider || providerId,
+      ok: Boolean(out.invocation.ok),
+      durationMs: Number(out.invocation.durationMs ?? 0),
+      params: parsed.params,
+      invocation: out.invocation,
+    });
+    if (state.playgroundHistory.length > 12) state.playgroundHistory.pop();
+  }
+  render();
+}
+
+async function executePlaygroundCompare(): Promise<void> {
+  const parsed = readPlaygroundInputs();
+  if (!parsed) return;
+  const providers = [...state.playgroundCompareIds];
+  if (state.playgroundUseMock && !providers.includes('inline-mock')) providers.push('inline-mock');
+  const args: Record<string, unknown> = {
+    contract: state.playgroundContract,
+    op: state.playgroundOp,
+    params: parsed.params,
+    validate_output: state.playgroundValidateOutput,
+  };
+  if (providers.length > 0) args.providers = providers;
+  if (state.playgroundRange) args.contract_range = state.playgroundRange;
+  if (state.playgroundUseMock && parsed.mockResult !== undefined) args.mock_result = parsed.mockResult;
+
+  const out = await callTool('spi_compare_providers', args);
+  if (out?.comparison) {
+    state.playgroundComparison = out.comparison;
+  }
+  render();
+}
+
 function wireEvents(): void {
   document.querySelectorAll('[data-tab]').forEach((el) => {
-    el.addEventListener('click', () => {
+    el.addEventListener('click', async () => {
       const next = el.getAttribute('data-tab') as StudioTab | null;
       if (next) state.tab = next;
+      if (next === 'playground') {
+        await ensureContractLoaded(state.playgroundContract);
+        syncPlaygroundCompareSelection();
+      }
       render();
     });
   });
@@ -369,8 +940,8 @@ function wireEvents(): void {
       state.focusContract = id;
       state.constructForm.contract = id;
       state.tckContract = id;
-      const out = await callTool('spi_contract_get', { contract: id });
-      if (out?.contract) state.contractDetail = out.contract;
+      const spec = await ensureContractLoaded(id);
+      if (spec) state.contractDetail = spec;
       render();
     });
   });
@@ -415,6 +986,14 @@ function wireEvents(): void {
   const refreshBtn = document.getElementById('btnRefreshCatalog');
   if (refreshBtn) refreshBtn.addEventListener('click', () => hydrateAll());
 
+  const jumpPg = document.getElementById('btnJumpPlayground');
+  if (jumpPg) {
+    jumpPg.addEventListener('click', async () => {
+      state.tab = 'playground';
+      await switchPlaygroundContract(state.focusContract);
+    });
+  }
+
   const jumpConstruct = document.getElementById('btnJumpConstruct');
   if (jumpConstruct) {
     jumpConstruct.addEventListener('click', () => {
@@ -433,6 +1012,100 @@ function wireEvents(): void {
     });
   }
 
+  // Playground event wiring
+  const pgContractSel = document.getElementById('pgContractSelect') as HTMLSelectElement | null;
+  if (pgContractSel) {
+    pgContractSel.addEventListener('change', async () => {
+      state.playgroundLastRun = null;
+      state.playgroundComparison = null;
+      await switchPlaygroundContract(pgContractSel.value);
+    });
+  }
+  const pgOpSel = document.getElementById('pgOpSelect') as HTMLSelectElement | null;
+  if (pgOpSel) {
+    pgOpSel.addEventListener('change', () => {
+      selectPlaygroundOp(state.playgroundContract, pgOpSel.value, true);
+      render();
+    });
+  }
+  const pgOpInput = document.getElementById('pgOpInput') as HTMLInputElement | null;
+  if (pgOpInput) {
+    pgOpInput.addEventListener('input', () => {
+      state.playgroundOp = pgOpInput.value.trim();
+    });
+  }
+  const pgParamsEl = document.getElementById('pgParamsEditor') as HTMLTextAreaElement | null;
+  if (pgParamsEl) {
+    pgParamsEl.addEventListener('input', () => {
+      state.playgroundParamsText = pgParamsEl.value;
+    });
+  }
+  const pgMockEl = document.getElementById('pgMockEditor') as HTMLTextAreaElement | null;
+  if (pgMockEl) {
+    pgMockEl.addEventListener('input', () => {
+      state.playgroundMockText = pgMockEl.value;
+    });
+  }
+  const pgResetBtn = document.getElementById('btnPgResetSample');
+  if (pgResetBtn) {
+    pgResetBtn.addEventListener('click', () => {
+      selectPlaygroundOp(state.playgroundContract, state.playgroundOp, true);
+      render();
+    });
+  }
+  const pgValToggle = document.getElementById('pgValidateToggle') as HTMLInputElement | null;
+  if (pgValToggle) {
+    pgValToggle.addEventListener('change', () => {
+      state.playgroundValidateOutput = pgValToggle.checked;
+    });
+  }
+  const pgMockToggle = document.getElementById('pgToggleMock') as HTMLInputElement | null;
+  if (pgMockToggle) {
+    pgMockToggle.addEventListener('change', () => {
+      state.playgroundUseMock = pgMockToggle.checked;
+      render();
+    });
+  }
+  document.querySelectorAll('[data-pg-cmp-toggle]').forEach((el) => {
+    el.addEventListener('change', () => {
+      const pid = el.getAttribute('data-pg-cmp-toggle');
+      if (!pid) return;
+      const checked = (el as HTMLInputElement).checked;
+      if (checked && !state.playgroundCompareIds.includes(pid)) state.playgroundCompareIds.push(pid);
+      if (!checked) state.playgroundCompareIds = state.playgroundCompareIds.filter((x) => x !== pid);
+      render();
+    });
+  });
+  document.querySelectorAll('[data-pg-swap]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const pid = el.getAttribute('data-pg-swap');
+      if (pid) void executePlaygroundInvoke(pid);
+    });
+  });
+  const pgRunSingle = document.getElementById('btnPgRunSingle');
+  if (pgRunSingle) {
+    pgRunSingle.addEventListener('click', () => void executePlaygroundInvoke(state.playgroundProvider));
+  }
+  const pgCompareBtn = document.getElementById('btnPgCompare');
+  if (pgCompareBtn) {
+    pgCompareBtn.addEventListener('click', () => void executePlaygroundCompare());
+  }
+  document.querySelectorAll('[data-pg-history]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const hid = Number(el.getAttribute('data-pg-history'));
+      const item = state.playgroundHistory.find((h) => h.id === hid);
+      if (!item) return;
+      state.playgroundComparison = null;
+      state.playgroundLastRun = item.invocation;
+      state.playgroundContract = item.contract;
+      state.playgroundOp = item.op;
+      state.playgroundProvider = item.provider;
+      state.playgroundParamsText = JSON.stringify(item.params, null, 2);
+      render();
+    });
+  });
+
+  // Graph event wiring
   const explainBtn = document.getElementById('btnRunExplain');
   const explainSel = document.getElementById('explainContractSelect') as HTMLSelectElement | null;
   const explainRangeInput = document.getElementById('explainRangeInput') as HTMLInputElement | null;
@@ -465,10 +1138,22 @@ function wireEvents(): void {
     el.addEventListener('click', () => {
       const val = el.getAttribute('data-pin-provider') || '';
       const [contract, provider] = val.split('|');
-      if (contract && provider) bindAction(contract, provider);
+      if (contract && provider) void bindAction(contract, provider);
     });
   });
 
+  document.querySelectorAll('[data-try-provider]').forEach((el) => {
+    el.addEventListener('click', async () => {
+      const val = el.getAttribute('data-try-provider') || '';
+      const [contract, provider] = val.split('|');
+      if (contract && provider) {
+        state.tab = 'playground';
+        await switchPlaygroundContract(contract, provider);
+      }
+    });
+  });
+
+  // Constructor event wiring
   const buildBtn = document.getElementById('btnBuildPlan');
   if (buildBtn) {
     buildBtn.addEventListener('click', async () => {
@@ -531,6 +1216,7 @@ function wireEvents(): void {
     });
   }
 
+  // TCK event wiring
   const tckBtn = document.getElementById('btnRunTck');
   if (tckBtn) {
     tckBtn.addEventListener('click', async () => {
@@ -561,6 +1247,7 @@ function render(): void {
   let body = '';
   if (state.tab === 'explorer') body = renderExplorer();
   else if (state.tab === 'graph') body = renderGraph();
+  else if (state.tab === 'playground') body = renderPlayground();
   else if (state.tab === 'constructor') body = renderConstructor();
   else body = renderTck();
 
@@ -569,12 +1256,13 @@ function render(): void {
       <div class="topbar">
         <div class="brand">
           <span>Harness SPI Studio</span>
-          <span class="pill">v0.4</span>
+          <span class="pill">v0.5</span>
           ${state.loading ? '<span class="pill warn">Syncing...</span>' : ''}
         </div>
         <div class="tabs">
           <button class="tab ${state.tab === 'explorer' ? 'active' : ''}" data-tab="explorer">Explorer</button>
           <button class="tab ${state.tab === 'graph' ? 'active' : ''}" data-tab="graph">IoC Graph</button>
+          <button class="tab ${state.tab === 'playground' ? 'active' : ''}" data-tab="playground">Playground</button>
           <button class="tab ${state.tab === 'constructor' ? 'active' : ''}" data-tab="constructor">Constructor</button>
           <button class="tab ${state.tab === 'tck' ? 'active' : ''}" data-tab="tck">TCK &amp; Events</button>
         </div>
@@ -598,7 +1286,10 @@ function applyThemeFromContext(ctx: any): void {
 // Register handlers BEFORE connect() per SEP-1865 lifecycle rules.
 app.ontoolinput = ({ arguments: args }: any) => {
   if (args?.tab) state.tab = args.tab as StudioTab;
-  if (args?.contract) state.focusContract = args.contract;
+  if (args?.contract) {
+    state.focusContract = args.contract;
+    state.playgroundContract = args.contract;
+  }
   state.loading = true;
   render();
 };

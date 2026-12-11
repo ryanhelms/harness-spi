@@ -137,13 +137,13 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
       name: 'spi_open_studio',
       title: 'Harness SPI Studio',
       description:
-        'Open the interactive Harness SPI Visual Studio (Contract & Base-Object Explorer, Live IoC Graph Visualizer, Visual Plugin Constructor, and TCK Runner). All arguments are optional.',
+        'Open the interactive Harness SPI Visual Studio (Contract & Base-Object Explorer, Live IoC Graph Visualizer, Interactive Implementation-Swapping Playground, Visual Plugin Constructor, and TCK Runner). All arguments are optional.',
       _meta: STUDIO_PANE_UI,
       inputSchema: {
         type: 'object',
         additionalProperties: false,
         properties: {
-          tab: { type: 'string', enum: ['explorer', 'graph', 'constructor', 'tck'], description: 'Initial Studio tab.' },
+          tab: { type: 'string', enum: ['explorer', 'graph', 'playground', 'constructor', 'tck'], description: 'Initial Studio tab.' },
           contract: { type: 'string', description: 'Optional contract ID to focus.' },
           workspace: { type: 'string', description: 'Optional workspace path.' },
         },
@@ -635,6 +635,78 @@ function buildTools(defaultCwd: string, env: NodeJS.ProcessEnv): McpToolDef[] {
         pushFlag(argv, 'scope', a.scope);
         pushFlag(argv, 'workspace', a.workspace);
         return run(argv);
+      },
+    },
+    {
+      name: 'spi_invoke',
+      title: 'Invoke SPI Contract Operation',
+      description:
+        'Execute a contract operation with JSON input against any swapped provider implementation (specific provider ID, "auto" 6-tier DI winner, or "inline-mock") without mutating bindings, returning live output, latency, and authoritative Contract URI schema validation.',
+      _meta: INLINE_UI,
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['contract', 'op'],
+        properties: {
+          contract: { type: 'string', description: 'Contract ID, versioned ref, or URI.' },
+          op: { type: 'string', description: 'Contract operation name (e.g. "detect", "evaluate-command").' },
+          provider: { type: 'string', description: 'Target provider ID to swap to, "auto" (6-tier DI), or "inline-mock".' },
+          params: { type: 'object', description: 'JSON input params object passed to the operation.' },
+          mock_result: { description: 'Optional inline static JSON output when provider is "inline-mock".' },
+          cardinality: { type: 'string', enum: ['singleton', 'collection', 'pipeline'] },
+          contract_range: { type: 'string' },
+          policy: { type: 'string' },
+          fail_mode: { type: 'string', enum: ['fail-open', 'fail-closed'] },
+          validate_output: { type: 'boolean', description: 'Validate input/output against resolved contract schemas (default true).' },
+          workspace: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['invoke', a.contract, a.op];
+        pushFlag(argv, 'provider', a.provider);
+        if (a.params !== undefined) pushFlag(argv, 'params', JSON.stringify(a.params));
+        if (a.mock_result !== undefined) pushFlag(argv, 'mock-json', JSON.stringify(a.mock_result));
+        pushFlag(argv, 'cardinality', a.cardinality);
+        pushFlag(argv, 'range', a.contract_range);
+        pushFlag(argv, 'policy', a.policy);
+        pushFlag(argv, 'fail-mode', a.fail_mode);
+        if (a.validate_output === false) argv.push('--no-validate-output');
+        pushFlag(argv, 'workspace', a.workspace);
+        const res = await run(argv);
+        return { view: 'playground', focusContract: res.contract || a.contract, invocation: res, ok: res.ok };
+      },
+    },
+    {
+      name: 'spi_compare_providers',
+      title: 'Compare Swapped SPI Implementations',
+      description:
+        'Execute the exact same contract operation and JSON input across multiple swapped provider implementations side-by-side, reporting outputs, latency, output schema validation, and key-by-key diffs against the baseline.',
+      _meta: INLINE_UI,
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['contract', 'op'],
+        properties: {
+          contract: { type: 'string', description: 'Contract ID, versioned ref, or URI.' },
+          op: { type: 'string', description: 'Contract operation name.' },
+          providers: { type: 'array', items: { type: 'string' }, description: 'Optional provider IDs to compare (defaults to all registered providers for the contract).' },
+          params: { type: 'object', description: 'JSON input params object passed identically to every swapped implementation.' },
+          mock_result: { description: 'Optional inline static JSON mock included as an additional swapped candidate ("inline-mock").' },
+          contract_range: { type: 'string' },
+          validate_output: { type: 'boolean' },
+          workspace: { type: 'string' },
+        },
+      },
+      handler: async (a) => {
+        const argv = ['compare', a.contract, a.op];
+        if (Array.isArray(a.providers) && a.providers.length > 0) pushFlag(argv, 'providers', a.providers.join(','));
+        if (a.params !== undefined) pushFlag(argv, 'params', JSON.stringify(a.params));
+        if (a.mock_result !== undefined) pushFlag(argv, 'mock-json', JSON.stringify(a.mock_result));
+        pushFlag(argv, 'range', a.contract_range);
+        if (a.validate_output === false) argv.push('--no-validate-output');
+        pushFlag(argv, 'workspace', a.workspace);
+        const res = await run(argv);
+        return { view: 'playground', focusContract: res.contract || a.contract, comparison: res, ok: res.ok };
       },
     },
     {

@@ -14,4 +14,4 @@ okf_version: "0.2"
 
 ## Reference
 
-- [Reference](reference/index.md) — Strict TypeScript SDK & pluggable client, standard v0.2 contracts, Cloudflare edge registry API (`D1 + R2 + Vectorize v2`), CLI commands, 37 MCP tools, and SEP-1865 MCP Apps Studio
+- [Reference](reference/index.md) — Strict TypeScript SDK & pluggable client, standard v0.2 contracts, Cloudflare edge registry API (`D1 + R2 + Vectorize v2`), CLI commands, 39 MCP tools, and SEP-1865 MCP Apps Studio Playground

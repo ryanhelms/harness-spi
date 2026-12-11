@@ -1,7 +1,7 @@
 {
   "name": "harness-spi",
   "displayName": "Harness SPI",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "headline": "Open Service Provider Interface & HTTP-discoverable IoC framework for AI coding harnesses",
   "summary": "Vendor-neutral Plugin-to-Plugin IoC / DI, Extension Points, Pipelines, IPC, and Typed Events specification powered by an AI-optimized Cloudflare edge registry (D1 FTS5 + R2 + Vectorize v2), thin SDK + TCK plugin (MCP -> CLI -> HTTP), and interactive SEP-1865 MCP Apps Studio.",
   "marketplace": "ryanhelms/marketplace",
@@ -38,12 +38,12 @@
     {
       "kind": "skill",
       "name": "harness-spi-studio",
-      "summary": "Launch the interactive Harness SPI Studio MCP App, inspect the 6-tier IoC dependency graph, bind providers, and test events."
+      "summary": "Launch the interactive Harness SPI Studio MCP App, inspect the 6-tier IoC dependency graph, swap and compare contract implementations with custom JSON input in the Playground, bind providers, and test events."
     },
     {
       "kind": "mcp",
       "name": "harness-spi",
-      "summary": "Contract-bound SDK MCP server (34 model tools + 3 app-only tools + ui://harness-spi/studio.html SEP-1865 MCP App) delegating 1:1 through the strict TypeScript CLI to authoritative Contract URIs."
+      "summary": "Contract-bound SDK MCP server (36 model tools + 3 app-only tools + ui://harness-spi/studio.html SEP-1865 MCP App with Interactive Playground & Implementation Swapper) delegating 1:1 through the strict TypeScript CLI to authoritative Contract URIs."
     }
   ],
   "quickstart": [
@@ -65,6 +65,11 @@
     }
   ],
   "releases": [
+    {
+      "version": "0.5.0",
+      "date": "2026-12-11",
+      "summary": "Interactive Contract Playground & Implementation Swapper in Harness SPI Studio: added non-destructive invoke and side-by-side compare CLI/MCP tools (spi_invoke, spi_compare_providers) with live input/output JSON Schema validation against authoritative Contract URIs, inline mock provider simulation, key-by-key baseline diffs, latency benchmarks, run history, and one-click Pin Winner promotion."
+    },
     {
       "version": "0.4.0",
       "date": "2026-12-11",

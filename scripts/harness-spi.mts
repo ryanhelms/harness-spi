@@ -79,6 +79,8 @@ Usage:
   harness-spi providers unregister <contract-id> <provider-id> [--json]
   harness-spi explain [contract-id] [--range <semver-range>] [--include-prerelease] [--cardinality singleton|collection|pipeline] [--workspace <dir>] [--json]
   harness-spi bind <contract-id> [provider-id|builtin|disabled|auto] [--range <semver-range>] [--order a,b] [--disabled a,b] [--mode ...] [--fail-mode ...] [--scope user|workspace] [--workspace <dir>] [--json]
+  harness-spi invoke <contract-id|uri> <op> [--provider <id|auto|inline-mock>] [--params '<json>'] [--mock-json '<json>'] [--cardinality singleton|collection|pipeline] [--range <semver>] [--policy ...] [--fail-mode ...] [--no-validate-output] [--workspace <dir>] [--json]
+  harness-spi compare <contract-id|uri> <op> [--providers a,b,...] [--params '<json>'] [--mock-json '<json>'] [--range <semver>] [--no-validate-output] [--workspace <dir>] [--json]
   harness-spi verify <contract-id|uri> [provider-id] [--contract-version <semver>] [--descriptor <file>] [--workspace <dir>] [--json]
   harness-spi events test <contract-id> [--type <event-type>] [--subject <path>] [--data '<json>'] [--json]
   harness-spi config get [--json]
@@ -287,6 +289,37 @@ async function main(): Promise<void> {
       mode: flags.mode ?? null,
       failMode: flags['fail-mode'] ?? null,
       scope: flags.scope || 'user',
+      workspace: flags.workspace,
+    });
+  } else if (cmd === 'invoke') {
+    res = await runCliAction('invoke', {
+      contract: sub || flags.contract,
+      op: arg1 || flags.op,
+      provider: flags.provider || 'auto',
+      params: typeof flags.params === 'string' ? parseJsonFlag(flags.params, 'params') : {},
+      mockResult: typeof flags['mock-json'] === 'string' ? parseJsonFlag(flags['mock-json'], 'mock-json') : undefined,
+      cardinality: flags.cardinality || null,
+      contractRange: flags.range || flags['contract-range'] || null,
+      policy: flags.policy || null,
+      failMode: flags['fail-mode'] || null,
+      validateOutput: !flags['no-validate-output'],
+      workspace: flags.workspace,
+    });
+  } else if (cmd === 'compare') {
+    res = await runCliAction('compare', {
+      contract: sub || flags.contract,
+      op: arg1 || flags.op,
+      providers:
+        typeof flags.providers === 'string'
+          ? flags.providers
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : null,
+      params: typeof flags.params === 'string' ? parseJsonFlag(flags.params, 'params') : {},
+      mockResult: typeof flags['mock-json'] === 'string' ? parseJsonFlag(flags['mock-json'], 'mock-json') : undefined,
+      contractRange: flags.range || flags['contract-range'] || null,
+      validateOutput: !flags['no-validate-output'],
       workspace: flags.workspace,
     });
   } else if (cmd === 'verify') {

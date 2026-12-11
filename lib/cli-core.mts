@@ -58,6 +58,55 @@ import {
 
 export type CliActionArgs = Record<string, any>;
 
+function canonicalizeForDiff(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalizeForDiff);
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(value as Record<string, unknown>).sort()) {
+      out[k] = canonicalizeForDiff((value as Record<string, unknown>)[k]);
+    }
+    return out;
+  }
+  return value;
+}
+
+function canonicalString(value: unknown): string {
+  return JSON.stringify(canonicalizeForDiff(value));
+}
+
+function diffOutputValues(
+  baseline: unknown,
+  candidate: unknown,
+): { readonly identical: boolean; readonly added: string[]; readonly removed: string[]; readonly changed: string[]; readonly matching: string[] } {
+  const identical = canonicalString(baseline) === canonicalString(candidate);
+  if (
+    !baseline ||
+    !candidate ||
+    typeof baseline !== 'object' ||
+    typeof candidate !== 'object' ||
+    Array.isArray(baseline) ||
+    Array.isArray(candidate)
+  ) {
+    return { identical, added: [], removed: [], changed: identical ? [] : ['$'], matching: identical ? ['$'] : [] };
+  }
+  const bRec = baseline as Record<string, unknown>;
+  const cRec = candidate as Record<string, unknown>;
+  const allKeys = [...new Set([...Object.keys(bRec), ...Object.keys(cRec)])].sort();
+  const added: string[] = [];
+  const removed: string[] = [];
+  const changed: string[] = [];
+  const matching: string[] = [];
+  for (const k of allKeys) {
+    const inB = Object.prototype.hasOwnProperty.call(bRec, k);
+    const inC = Object.prototype.hasOwnProperty.call(cRec, k);
+    if (!inB && inC) added.push(k);
+    else if (inB && !inC) removed.push(k);
+    else if (canonicalString(bRec[k]) === canonicalString(cRec[k])) matching.push(k);
+    else changed.push(k);
+  }
+  return { identical, added, removed, changed, matching };
+}
+
 export async function runCliAction(
   action: string,
   args: CliActionArgs = {},
@@ -416,13 +465,290 @@ export async function runCliAction(
       });
     }
 
+    case 'invoke': {
+      if (!args.contract) throw new Error('Missing contract id or URI');
+      if (!args.op) throw new Error('Missing operation name (op)');
+      const rawContract = String(args.contract).trim();
+      const op = String(args.op).trim();
+      const params: Record<string, unknown> =
+        args.params && typeof args.params === 'object' && !Array.isArray(args.params)
+          ? (args.params as Record<string, unknown>)
+          : {};
+
+      const ref = parseContractRef(rawContract);
+      let channel = ref ? ref.contract : rawContract;
+      const contractRange: string | null = args.contractRange ?? args.contract_range ?? args.range ?? ref?.contractRange ?? null;
+      const validateOutput = args.validateOutput !== false && args.validate_output !== false;
+
+      // Best-effort authoritative Contract URI fetch for auto-cardinality + schema validation
+      let contractSpec: ContractSpecification | null = null;
+      let resolvedContractUri: string | null = null;
+      const fetched = await fetchContractFromUri(rawContract, { range: contractRange, env, cwd });
+      if (fetched.ok && fetched.contract) {
+        contractSpec = fetched.contract;
+        resolvedContractUri = fetched.meta?.resolvedUri || null;
+        if (fetched.contract.id) channel = fetched.contract.id;
+      }
+
+      const cardinality: Cardinality = (args.cardinality || contractSpec?.cardinality || 'singleton') as Cardinality;
+      const requestedProvider = args.provider ? String(args.provider).trim() : 'auto';
+      const hasMock = args.mockResult !== undefined && args.mockResult !== null;
+      const started = Date.now();
+
+      let execOk = false;
+      let resolvedProvider: string | null = null;
+      let resolvedVersion: string | null = null;
+      let resolvedTransport: string | null = null;
+      let resolvedTier: string = 'auto-priority';
+      let output: unknown = null;
+      let rawResult: Record<string, unknown> = {};
+      let errorObj: unknown = null;
+
+      if (requestedProvider === 'mock' || requestedProvider === 'inline-mock') {
+        if (!hasMock) {
+          return { ok: false, contract: channel, op, provider: requestedProvider, error: { code: 'INVALID_PARAMS', message: 'Missing mockResult payload for inline mock provider' } };
+        }
+        const mockContainer = createSpiContainer({
+          env,
+          workspaceRoot,
+          caller: 'harness-spi-playground@0.5.0',
+          injected: {
+            [channel]: {
+              id: 'inline-mock',
+              contractVersion: contractSpec?.version || '1.0.0',
+              features: [op],
+              invoke: () => args.mockResult,
+            },
+          },
+        });
+        const out = await mockContainer.invokeSingleton(channel, op, params);
+        execOk = out.ok;
+        resolvedProvider = out.provider || 'inline-mock';
+        resolvedVersion = out.contractVersion || contractSpec?.version || null;
+        resolvedTransport = out.transport || 'injected';
+        resolvedTier = out.tier;
+        output = out.result ?? null;
+        errorObj = out.error ?? null;
+        rawResult = out as unknown as Record<string, unknown>;
+      } else if (requestedProvider && requestedProvider !== 'auto' && requestedProvider !== 'builtin') {
+        // Explicit swap to a specific registered provider WITHOUT mutating ~/.config/harness-spi/bindings.json!
+        const all = listProviders(channel, { env });
+        const target = all.find((p) => p.id === requestedProvider);
+        if (!target) {
+          return {
+            ok: false,
+            contract: channel,
+            op,
+            provider: requestedProvider,
+            durationMs: Date.now() - started,
+            error: {
+              code: 'UNAVAILABLE',
+              message: `Provider "${requestedProvider}" is not registered for "${channel}" (available: ${all.map((p) => p.id).join(', ') || 'none'})`,
+            },
+          };
+        }
+        const container = createSpiContainer({ env, workspaceRoot, caller: 'harness-spi-playground@0.5.0' });
+        const out = await container.invokeDescriptor(target, op, params);
+        execOk = out.ok;
+        resolvedProvider = target.id;
+        resolvedVersion = resolveProviderContractVersion(target.descriptor);
+        resolvedTransport = out.transport || target.descriptor.transport;
+        resolvedTier = 'explicit-swap';
+        output = out.result ?? null;
+        errorObj = out.error ?? null;
+        rawResult = out as unknown as Record<string, unknown>;
+      } else {
+        const container = createSpiContainer({ env, workspaceRoot, caller: 'harness-spi-playground@0.5.0' });
+        if (cardinality === 'collection') {
+          const out = await container.invokeCollection(channel, op, params, { contractRange });
+          execOk = out.ok;
+          resolvedProvider = out.results.map((r) => r.provider).join(', ') || 'none';
+          resolvedTransport = 'collection';
+          resolvedTier = out.tier;
+          output = { results: out.results, errors: out.errors };
+          rawResult = out as unknown as Record<string, unknown>;
+        } else if (cardinality === 'pipeline') {
+          const out = await container.invokePipeline(channel, op, params, {
+            policy: args.policy || contractSpec?.pipelinePolicy || 'fail-fast-deny',
+            failMode: (args.failMode || contractSpec?.failMode || 'fail-closed') as FailMode,
+            contractRange,
+          });
+          execOk = out.ok;
+          resolvedProvider = out.provider || out.stages.map((s) => s.provider).join(' -> ') || 'pipeline';
+          resolvedTransport = 'pipeline';
+          resolvedTier = out.tier || 'auto-priority';
+          output = out.verdict ?? out.result ?? { stages: out.stages };
+          errorObj = out.error ?? null;
+          rawResult = out as unknown as Record<string, unknown>;
+        } else {
+          const out = await container.invokeSingleton(channel, op, params, {
+            contractRange,
+            failMode: (args.failMode || contractSpec?.failMode || 'fail-open') as FailMode,
+            ...(hasMock
+              ? {
+                  fallback: () => args.mockResult,
+                }
+              : {}),
+          });
+          execOk = out.ok;
+          resolvedProvider = out.provider;
+          resolvedVersion = out.contractVersion ?? null;
+          resolvedTransport = out.transport ?? null;
+          resolvedTier = out.tier;
+          output = out.result ?? null;
+          errorObj = out.error ?? null;
+          rawResult = out as unknown as Record<string, unknown>;
+        }
+      }
+
+      const durationMs = Date.now() - started;
+
+      // Validate both input params and output payload against the authoritative Contract URI schemas!
+      let inputValidation: { ok: boolean; errors: string[]; warnings: string[] } | null = null;
+      let outputValidation: { ok: boolean; errors: string[]; warnings: string[] } | null = null;
+      if (validateOutput && contractSpec) {
+        const reqVal = await validateWireOrEventEnvelope(
+          { spi: SPI_VERSION, id: 'playground-req', contract: channel, ...(resolvedVersion ? { contractVersion: resolvedVersion } : {}), op, params },
+          { kind: 'request', contract: rawContract, op, env, cwd },
+        );
+        inputValidation = { ok: reqVal.ok, errors: reqVal.errors, warnings: reqVal.warnings };
+
+        if (execOk && cardinality !== 'collection') {
+          const respVal = await validateWireOrEventEnvelope(
+            { spi: SPI_VERSION, id: 'playground-res', ok: true, provider: resolvedProvider || 'unknown', result: output },
+            { kind: 'response', contract: rawContract, op, env, cwd },
+          );
+          outputValidation = { ok: respVal.ok, errors: respVal.errors, warnings: respVal.warnings };
+        }
+      }
+
+      return {
+        ok: execOk,
+        contract: channel,
+        resolvedContractUri,
+        cardinality,
+        op,
+        params,
+        requestedProvider,
+        provider: resolvedProvider,
+        contractVersion: resolvedVersion,
+        transport: resolvedTransport,
+        tier: resolvedTier,
+        durationMs,
+        output,
+        error: errorObj,
+        validation: {
+          checked: Boolean(contractSpec && validateOutput),
+          input: inputValidation,
+          output: outputValidation,
+        },
+        raw: rawResult,
+      };
+    }
+
+    case 'compare': {
+      if (!args.contract) throw new Error('Missing contract id or URI');
+      if (!args.op) throw new Error('Missing operation name (op)');
+      const rawContract = String(args.contract).trim();
+      const op = String(args.op).trim();
+      const params: Record<string, unknown> =
+        args.params && typeof args.params === 'object' && !Array.isArray(args.params)
+          ? (args.params as Record<string, unknown>)
+          : {};
+      const ref = parseContractRef(rawContract);
+      const channel = ref ? ref.contract : rawContract;
+      const hasMock = args.mockResult !== undefined && args.mockResult !== null;
+
+      let targets: string[] = Array.isArray(args.providers) && args.providers.length > 0
+        ? args.providers.map((p: unknown) => String(p).trim()).filter(Boolean)
+        : listProviders(channel, { env }).map((p) => p.id);
+
+      if (hasMock && !targets.includes('inline-mock') && !targets.includes('mock')) {
+        targets = [...targets, 'inline-mock'];
+      }
+      if (targets.length === 0) {
+        return {
+          ok: false,
+          contract: channel,
+          op,
+          params,
+          runs: [],
+          error: `No registered providers found for "${channel}" to compare. Register providers or supply --mock-json.`,
+        };
+      }
+
+      const rawRuns = [];
+      for (const pid of targets) {
+        const single = await runCliAction(
+          'invoke',
+          {
+            contract: rawContract,
+            op,
+            params,
+            provider: pid,
+            mockResult: pid === 'mock' || pid === 'inline-mock' ? args.mockResult : undefined,
+            contractRange: args.contractRange ?? args.range ?? null,
+            validateOutput: args.validateOutput !== false,
+            workspace: workspaceRoot,
+          },
+          { env, cwd },
+        );
+        rawRuns.push(single);
+      }
+
+      const baseline = rawRuns.find((r) => r.ok) || rawRuns[0];
+      const runs = rawRuns.map((r) => {
+        const diff =
+          baseline && r.ok && baseline.ok
+            ? diffOutputValues(baseline.output, r.output)
+            : { identical: false, added: [], removed: [], changed: [], matching: [] };
+        return {
+          provider: r.provider || r.requestedProvider,
+          ok: Boolean(r.ok),
+          contractVersion: r.contractVersion ?? null,
+          transport: r.transport ?? null,
+          tier: r.tier ?? null,
+          durationMs: r.durationMs ?? 0,
+          output: r.output ?? null,
+          error: r.error ?? null,
+          schemaValid: r.validation?.output ? r.validation.output.ok : null,
+          schemaErrors: r.validation?.output?.errors || [],
+          diffFromBaseline: diff,
+        };
+      });
+
+      const succeeded = runs.filter((r) => r.ok);
+      const fastest = [...succeeded].sort((a, b) => a.durationMs - b.durationMs)[0] || null;
+      const identicalOutputs = succeeded.length > 1 ? succeeded.every((r) => r.diffFromBaseline.identical) : succeeded.length === 1;
+      const allSchemaValid = succeeded.every((r) => r.schemaValid !== false);
+
+      return {
+        ok: succeeded.length > 0,
+        contract: baseline?.contract || channel,
+        resolvedContractUri: baseline?.resolvedContractUri || null,
+        op,
+        params,
+        baselineProvider: baseline?.provider || baseline?.requestedProvider || null,
+        runs,
+        summary: {
+          total: runs.length,
+          succeeded: succeeded.length,
+          failed: runs.length - succeeded.length,
+          identicalOutputs,
+          allSchemaValid,
+          fastestProvider: fastest?.provider || null,
+          fastestMs: fastest?.durationMs ?? null,
+        },
+      };
+    }
+
     case 'events.test': {
       if (!args.contract) throw new Error('Missing contract id');
       const subs = listSubscriptions(args.contract, { env });
       const ev = createSpiEvent({
         contract: args.contract,
         type: args.type || 'instruction.changed',
-        source: 'harness-spi-studio@0.4.0',
+        source: 'harness-spi-studio@0.5.0',
         subject: args.subject || null,
         data: args.data || { scope: 'global', harness: 'claude', synthetic: true },
       });
