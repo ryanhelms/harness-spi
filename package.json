@@ -17,6 +17,7 @@
     "./lite": "./lib/lite.mts",
     "./ports": "./lib/ports.mts",
     "./provider": "./lib/provider-base.mts",
+    "./exec-pool": "./lib/exec-pool.mts",
     "./transports": "./lib/transports.mts",
     "./strategies": "./lib/strategies.mts",
     "./semver": "./lib/semver.mts",

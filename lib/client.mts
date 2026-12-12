@@ -3,8 +3,20 @@
 // Middleware, Authoritative URI Scheme Handlers, Pluggable Validators, Catalog Client, TCK Runner, and Event Bus.
 
 import { SpiCatalogClient } from './catalog-client.mts';
-import { SpiContainer, SpiContainerBuilder, type SpiContractInvoker } from './container.mts';
+import {
+  SpiContainer,
+  SpiContainerBuilder,
+  clearContainerCache,
+  type SpiContractInvoker,
+} from './container.mts';
 import { SpiEventBus } from './events.mts';
+import {
+  ExecWorkerPool,
+  closeAllExecPools,
+  defaultExecWorkerPool,
+  getExecPoolStats,
+  type ExecPoolStats,
+} from './exec-pool.mts';
 import { SpiPathResolver } from './paths.mts';
 import {
   CollectionPort,
@@ -13,25 +25,41 @@ import {
   type ContractPortOptions,
   type FallbackFn,
   type FallbackInfo,
+  type PipelineCallOptions,
   type PipelinePortOptions,
   type SingletonPortOptions,
   type SpiContractPort,
 } from './ports.mts';
 import {
+  DefinedExecProvider,
   ExecProviderBase,
   HybridProviderBase,
   SpiOperationError,
   SpiProviderBase,
   StaticProviderBase,
+  defineProvider,
+  type DefineProviderSpec,
+  type ProviderMainMode,
+  type ProviderMainOutcome,
+  type RefreshStateSnapshotFailure,
+  type RefreshStateSnapshotResult,
+  type RefreshStateSnapshotSuccess,
+  type RegisterProviderOptions,
+  type RunProviderMainOptions,
+  type RunningUnixProviderServer,
+  type ServeUnixSocketOptions,
   type SpiOperationHandler,
   type SpiOperationHandlers,
   type SpiOperationName,
+  type UnregisterProviderOptions,
 } from './provider-base.mts';
 import { SemverRange, SemverVersion } from './semver.mts';
 import {
   CircuitBreakerMiddleware,
+  DlpRedactChainStrategy,
   FailFastDenyStrategy,
   FirstMatchStrategy,
+  ParallelFailFastDenyStrategy,
   PipelineStrategyRegistry,
   SpiPipelineStrategy,
   TransformChainStrategy,
@@ -78,10 +106,16 @@ export {
   // Flagship & Core Runtime
   SpiContainer,
   SpiContainerBuilder,
+  clearContainerCache,
   SpiPathResolver,
   SpiCatalogClient,
   SpiTckRunner,
   SpiEventBus,
+  // Warm Exec Worker Pool
+  ExecWorkerPool,
+  defaultExecWorkerPool,
+  closeAllExecPools,
+  getExecPoolStats,
   // SemVer Value Objects
   SemverVersion,
   SemverRange,
@@ -89,12 +123,14 @@ export {
   CollectionPort,
   PipelinePort,
   SingletonPort,
-  // Provider Base Classes
+  // Provider Base Classes & Zero-Boilerplate Factory
   SpiProviderBase,
   ExecProviderBase,
+  DefinedExecProvider,
   StaticProviderBase,
   HybridProviderBase,
   SpiOperationError,
+  defineProvider,
   // Pluggable Transports
   SpiTransport,
   StaticTransport,
@@ -105,7 +141,9 @@ export {
   // Pluggable Pipeline Strategies & Middleware
   SpiPipelineStrategy,
   FailFastDenyStrategy,
+  ParallelFailFastDenyStrategy,
   TransformChainStrategy,
+  DlpRedactChainStrategy,
   FirstMatchStrategy,
   PipelineStrategyRegistry,
   CircuitBreakerMiddleware,
@@ -124,11 +162,23 @@ export {
 
 export type {
   ContractPortOptions,
+  DefineProviderSpec,
+  ExecPoolStats,
   FallbackFn,
   FallbackInfo,
+  PipelineCallOptions,
   PipelinePortOptions,
+  ProviderMainMode,
+  ProviderMainOutcome,
+  RefreshStateSnapshotFailure,
+  RefreshStateSnapshotResult,
+  RefreshStateSnapshotSuccess,
+  RegisterProviderOptions,
   RegisteredPipelineStrategy,
   RegisteredSpiTransport,
+  RunProviderMainOptions,
+  RunningUnixProviderServer,
+  ServeUnixSocketOptions,
   SingletonPortOptions,
   SpiContractInvoker,
   SpiContractPort,
@@ -136,6 +186,7 @@ export type {
   SpiOperationHandler,
   SpiOperationHandlers,
   SpiOperationName,
+  UnregisterProviderOptions,
 };
 
 export interface HarnessSpiClientOptions<TRegistry extends ContractRegistryMap<TRegistry> = SpiContractRegistry> {

@@ -1654,6 +1654,7 @@ export const CONTRACTS: readonly ContractSpecification[] = [
       'redact-payload': {
         required: true,
         summary: 'Mask or redact sensitive tokens from text or structured payload and report findings.',
+        pipelinePolicy: 'dlp-redact-chain',
         errors: ['INVALID_PARAMS', 'TIMEOUT', 'UNAVAILABLE'],
         inputSchema: {
           type: 'object',

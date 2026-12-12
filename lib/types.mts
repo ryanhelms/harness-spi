@@ -5,7 +5,13 @@ export type TransportKind = 'static' | 'state' | 'exec' | 'ipc' | 'hybrid';
 export type RuntimeTransportKind = TransportKind | 'injected' | 'builtin' | (string & {});
 export type Cardinality = 'singleton' | 'collection' | 'pipeline';
 export type FailMode = 'fail-open' | 'fail-closed';
-export type PipelinePolicy = 'fail-fast-deny' | 'transform-chain' | 'first-match' | (string & {});
+export type PipelinePolicy =
+  | 'fail-fast-deny'
+  | 'parallel-fail-fast-deny'
+  | 'transform-chain'
+  | 'dlp-redact-chain'
+  | 'first-match'
+  | (string & {});
 export type CatalogMode = 'http-with-cache' | 'http-only' | 'local-only';
 export type NamespaceTier = 'core' | 'org' | 'domain' | 'local';
 export type ResolutionTier = 'injected' | 'env' | 'workspace' | 'user-binding' | 'auto-priority' | 'fallback';
@@ -321,6 +327,8 @@ export interface ExecTransportConfig {
   readonly args?: readonly string[];
   readonly timeoutMs?: number;
   readonly env?: Record<string, string>;
+  readonly pool?: boolean;
+  readonly keepAliveMs?: number;
 }
 
 export type IpcProtocol = 'unix' | 'pipe' | 'http' | 'https' | 'mcp-bridge';
@@ -384,6 +392,7 @@ export interface HealthCheckResult {
   readonly ok: boolean;
   readonly status: 'healthy' | 'stale' | 'invalid';
   readonly reason?: string;
+  readonly degradedTransports?: readonly string[];
 }
 
 export interface ProviderEntry {
@@ -755,6 +764,7 @@ export interface ContractOperationSpec {
   readonly required?: boolean;
   readonly feature?: string;
   readonly summary?: string;
+  readonly pipelinePolicy?: PipelinePolicy;
   readonly deprecated?: boolean;
   readonly deprecationMessage?: string;
   readonly errors?: readonly string[];
@@ -858,21 +868,35 @@ export interface TckSuite {
   readonly checks: readonly TckCheckSpec[];
 }
 
+export interface CapabilitiesProvidesEntry {
+  readonly contract: string;
+  readonly contractVersion?: string;
+  readonly contractUri?: string;
+  readonly id: string;
+  readonly name?: string;
+  readonly enabled?: boolean;
+  readonly priority?: number;
+  readonly stage?: string;
+  readonly features?: readonly string[];
+  readonly transports?: readonly string[];
+  readonly transport?: TransportKind | (string & {});
+  readonly entrypoint?: string;
+  readonly args?: readonly string[];
+  readonly descriptorFile?: string;
+  readonly static?: Record<string, unknown>;
+  readonly state?: StateTransportConfig;
+  readonly exec?: ExecTransportConfig;
+  readonly ipc?: IpcTransportConfig;
+  readonly opRouting?: Record<string, readonly string[]>;
+  readonly health?: ProviderHealthConfig;
+}
+
 export interface CapabilitiesManifest {
   readonly spiVersion: SpiVersion;
   readonly plugin: string;
   readonly version: string;
   readonly catalog?: string;
-  readonly provides?: ReadonlyArray<{
-    readonly contract: string;
-    readonly contractVersion?: string;
-    readonly contractUri?: string;
-    readonly id: string;
-    readonly priority?: number;
-    readonly stage?: string;
-    readonly features?: readonly string[];
-    readonly transports?: readonly string[];
-  }>;
+  readonly provides?: readonly CapabilitiesProvidesEntry[];
   readonly consumes?: ReadonlyArray<{
     readonly contract: string;
     readonly contractRange?: string;

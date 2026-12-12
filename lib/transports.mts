@@ -8,6 +8,15 @@ import https from 'node:https';
 import net from 'node:net';
 import path from 'node:path';
 import {
+  ExecWorkerPool,
+  closeAllExecPools,
+  defaultExecWorkerPool,
+  getExecPoolStats,
+  invokeExecOneShot,
+  type ExecInvokeOptions,
+  type ExecPoolStats,
+} from './exec-pool.mts';
+import {
   SPI_VERSION,
   deepExpandTilde,
   expandTilde,
@@ -195,9 +204,25 @@ export class StateTransport extends SpiTransport<StateTransportConfig> {
   }
 }
 
+export {
+  ExecWorkerPool,
+  closeAllExecPools,
+  defaultExecWorkerPool,
+  getExecPoolStats,
+  invokeExecOneShot,
+  type ExecInvokeOptions,
+  type ExecPoolStats,
+};
+
 export class ExecTransport extends SpiTransport<ExecTransportConfig> {
   override readonly kind = 'exec';
   override readonly requiresStrictPermissions = true;
+  private readonly pool: ExecWorkerPool;
+
+  constructor(pool: ExecWorkerPool = defaultExecWorkerPool) {
+    super();
+    this.pool = pool;
+  }
 
   override checkHealth(config: ExecTransportConfig): HealthCheckResult {
     if (config.command && path.isAbsolute(config.command) && !fs.existsSync(config.command)) {
@@ -210,12 +235,40 @@ export class ExecTransport extends SpiTransport<ExecTransportConfig> {
     return { ok: true, status: 'healthy' };
   }
 
-  override invoke<TResult = unknown>(ctx: TransportInvokeContext<ExecTransportConfig>): Promise<TransportInvokeResult<TResult>> {
+  invokeOneShot<TResult = unknown>(
+    ctx: TransportInvokeContext<ExecTransportConfig>,
+  ): Promise<TransportInvokeResult<TResult>> {
     if (!ctx.config.command) {
-      return Promise.resolve({ ok: false, transport: 'exec', error: { code: 'UNAVAILABLE', message: 'exec transport not configured' } });
+      return Promise.resolve({
+        ok: false,
+        transport: 'exec',
+        error: { code: 'UNAVAILABLE', message: 'exec transport not configured' },
+      });
     }
+    return invokeExecOneShot<TResult>(this.buildInvokeOptions(ctx));
+  }
+
+  override invoke<TResult = unknown>(
+    ctx: TransportInvokeContext<ExecTransportConfig>,
+  ): Promise<TransportInvokeResult<TResult>> {
+    if (!ctx.config.command) {
+      return Promise.resolve({
+        ok: false,
+        transport: 'exec',
+        error: { code: 'UNAVAILABLE', message: 'exec transport not configured' },
+      });
+    }
+    const opts = this.buildInvokeOptions(ctx);
+    if (ctx.config.pool === false || ctx.env.HARNESS_SPI_EXEC_POOL === '0') {
+      return invokeExecOneShot<TResult>(opts);
+    }
+    return this.pool.invoke<TResult>(opts);
+  }
+
+  private buildInvokeOptions(ctx: TransportInvokeContext<ExecTransportConfig>): ExecInvokeOptions {
     const timeoutMs = Math.max(100, Number(ctx.config.timeoutMs) || ctx.defaultTimeoutMs);
-    const reqEnvelope: WireRequestEnvelope = {
+    const keepAliveMs = Math.max(250, Number(ctx.config.keepAliveMs ?? 15_000));
+    const envelope: WireRequestEnvelope = {
       spi: SPI_VERSION,
       id: `req_${crypto.randomBytes(6).toString('hex')}`,
       contract: ctx.descriptor.contract,
@@ -224,107 +277,14 @@ export class ExecTransport extends SpiTransport<ExecTransportConfig> {
       params: ctx.params || {},
       context: { ...ctx.context, deadlineMs: timeoutMs },
     };
-    const started = Date.now();
-
-    return new Promise((resolve) => {
-      let stdout = '';
-      let stderr = '';
-      let settled = false;
-      const finish = (val: TransportInvokeResult<TResult>) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(val);
-      };
-
-      const child = spawn(ctx.config.command, Array.isArray(ctx.config.args) ? [...ctx.config.args] : [], {
-        env: { ...ctx.env, ...(ctx.config.env || {}), HARNESS_SPI_VERSION: SPI_VERSION },
-        stdio: ['pipe', 'pipe', 'pipe'],
-        shell: false,
-      });
-
-      const timer = setTimeout(() => {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          // ignore
-        }
-        finish({
-          ok: false,
-          transport: 'exec',
-          error: { code: 'TIMEOUT', message: `Provider "${ctx.descriptor.id}" timed out after ${timeoutMs}ms`, retryable: true },
-        });
-      }, timeoutMs);
-
-      child.stdout.on('data', (d: Buffer) => {
-        stdout += d.toString('utf8');
-      });
-      child.stderr.on('data', (d: Buffer) => {
-        stderr += d.toString('utf8');
-      });
-      child.on('error', (err) => {
-        finish({
-          ok: false,
-          transport: 'exec',
-          error: { code: 'UNAVAILABLE', message: err.message, retryable: true },
-        });
-      });
-      child.on('close', (code) => {
-        const durationMs = Date.now() - started;
-        const trimmed = stdout.trim();
-        if (!trimmed) {
-          finish({
-            ok: false,
-            transport: 'exec',
-            error: {
-              code: 'INTERNAL',
-              message: `Provider "${ctx.descriptor.id}" exited (${code}) with empty stdout${stderr ? `: ${stderr.trim()}` : ''}`,
-            },
-          });
-          return;
-        }
-        let parsed: Record<string, unknown>;
-        try {
-          const lines = trimmed.split('\n').filter(Boolean);
-          parsed = JSON.parse(lines[lines.length - 1] ?? '') as Record<string, unknown>;
-        } catch (err) {
-          finish({
-            ok: false,
-            transport: 'exec',
-            error: {
-              code: 'SCHEMA_MISMATCH',
-              message: `Invalid JSON response from "${ctx.descriptor.id}": ${err instanceof Error ? err.message : String(err)}`,
-            },
-          });
-          return;
-        }
-        if (parsed.ok === false) {
-          finish({
-            ok: false,
-            transport: 'exec',
-            error: (parsed.error as TransportInvokeResult['error']) || { code: 'INTERNAL', message: 'Provider returned ok:false' },
-            meta: { durationMs },
-          });
-          return;
-        }
-        if (parsed.ok !== true) {
-          finish({
-            ok: false,
-            transport: 'exec',
-            error: { code: 'SCHEMA_MISMATCH', message: 'Response envelope missing boolean "ok"' },
-          });
-          return;
-        }
-        finish({
-          ok: true,
-          transport: 'exec',
-          result: parsed.result as TResult,
-          meta: { ...((parsed.meta as Record<string, unknown>) || {}), durationMs },
-        });
-      });
-
-      child.stdin.end(`${JSON.stringify(reqEnvelope)}\n`);
-    });
+    return {
+      descriptor: ctx.descriptor,
+      config: ctx.config,
+      envelope,
+      env: ctx.env,
+      timeoutMs,
+      keepAliveMs,
+    };
   }
 }
 
