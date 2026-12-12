@@ -1371,6 +1371,19 @@ export class GoTarget implements LanguageTarget {
       lines.push(this.emitValidator(model), '');
     }
     for (const op of ir.operations) {
+      const paramsFn = `Validate${ir.contract.pascalName}${op.pascalName}Params`;
+      if (!emitted.has(paramsFn)) {
+        emitted.add(paramsFn);
+        lines.push(`func ${paramsFn}(value interface{}, path string) []string {`);
+        if (op.paramsModelName) {
+          lines.push(`\treturn Validate${op.paramsModelName}(value, path)`);
+        } else {
+          lines.push('\tvar errors []string');
+          lines.push(...renderGoFieldValidator('value', op.paramsType, 'path', '\t'));
+          lines.push('\treturn errors');
+        }
+        lines.push('}', '');
+      }
       const fn = `Validate${ir.contract.pascalName}${op.pascalName}Result`;
       if (emitted.has(fn)) continue;
       emitted.add(fn);
@@ -1396,6 +1409,18 @@ export class GoTarget implements LanguageTarget {
       header,
       `package ${pkg}`,
       '',
+    ];
+    if (ir.operations.length > 0) {
+      lines.push(
+        'import (',
+        '\t"encoding/json"',
+        '\t"fmt"',
+        '\t"strings"',
+        ')',
+        '',
+      );
+    }
+    lines.push(
       `type ${p}TransportInvoker interface {`,
       '\tInvoke(op string, params map[string]interface{}) (*WireResponse, error)',
       '}',
@@ -1415,14 +1440,63 @@ export class GoTarget implements LanguageTarget {
       '\treturn c.invoker.Invoke(op, params)',
       '}',
       '',
-    ];
+    );
     for (const op of ir.operations) {
+      const goParamsType = ctx.renderType(op.paramsType);
+      const goResultType = ctx.renderType(op.resultType);
       if (op.summary) lines.push(`// ${op.summary}`);
       lines.push(`func (c *${p}Client) ${op.pascalName}(params map[string]interface{}) (*WireResponse, error) {`);
       lines.push(`\treturn c.Invoke(${goLit(op.name)}, params)`);
       lines.push('}', '');
+
+      if (op.summary) lines.push(`// ${op.pascalName}Typed invokes ${op.name} with compile-time typed params and schema-validated result.`);
+      lines.push(`func (c *${p}Client) ${op.pascalName}Typed(params ${goParamsType}) (${goResultType}, error) {`);
+      lines.push(`\tvar zero ${goResultType}`);
+      lines.push('\trawBytes, err := json.Marshal(params)');
+      lines.push('\tif err != nil {');
+      lines.push(`\t\treturn zero, &SpiProviderError{Code: "INVALID_PARAMS", Message: fmt.Sprintf("marshal params for %s: %v", ${goLit(op.name)}, err)}`);
+      lines.push('\t}');
+      lines.push('\trawMap := map[string]interface{}{}');
+      lines.push('\tif len(rawBytes) > 0 && string(rawBytes) != "null" {');
+      lines.push('\t\tif err := json.Unmarshal(rawBytes, &rawMap); err != nil {');
+      lines.push(`\t\t\treturn zero, &SpiProviderError{Code: "INVALID_PARAMS", Message: fmt.Sprintf("params for %s must serialize to an object: %v", ${goLit(op.name)}, err)}`);
+      lines.push('\t\t}');
+      lines.push('\t}');
+      lines.push(`\tresp, err := c.${op.pascalName}(rawMap)`);
+      lines.push('\tif err != nil {');
+      lines.push('\t\treturn zero, err');
+      lines.push('\t}');
+      lines.push('\tif resp == nil {');
+      lines.push('\t\treturn zero, &SpiProviderError{Code: "INTERNAL", Message: "nil WireResponse"}');
+      lines.push('\t}');
+      lines.push('\tif !resp.OK {');
+      lines.push('\t\tif resp.Error != nil {');
+      lines.push('\t\t\tcode := resp.Error.Code');
+      lines.push('\t\t\tif code == "" {');
+      lines.push('\t\t\t\tcode = "INTERNAL"');
+      lines.push('\t\t\t}');
+      lines.push('\t\t\treturn zero, &SpiProviderError{Code: code, Message: resp.Error.Message, Retryable: resp.Error.Retryable}');
+      lines.push('\t\t}');
+      lines.push(`\t\treturn zero, &SpiProviderError{Code: "INTERNAL", Message: fmt.Sprintf("operation %q failed", ${goLit(op.name)})}`);
+      lines.push('\t}');
+      lines.push('\tresBytes, err := json.Marshal(resp.Result)');
+      lines.push('\tif err != nil {');
+      lines.push(`\t\treturn zero, &SpiProviderError{Code: "SCHEMA_MISMATCH", Message: fmt.Sprintf("marshal result for %s: %v", ${goLit(op.name)}, err)}`);
+      lines.push('\t}');
+      lines.push('\tvar rawResult interface{}');
+      lines.push('\tif err := json.Unmarshal(resBytes, &rawResult); err != nil {');
+      lines.push(`\t\treturn zero, &SpiProviderError{Code: "SCHEMA_MISMATCH", Message: fmt.Sprintf("unmarshal result for %s: %v", ${goLit(op.name)}, err)}`);
+      lines.push('\t}');
+      lines.push(`\tif errs := Validate${p}${op.pascalName}Result(rawResult, "result"); len(errs) > 0 {`);
+      lines.push('\t\treturn zero, &SpiProviderError{Code: "SCHEMA_MISMATCH", Message: strings.Join(errs, "; ")}');
+      lines.push('\t}');
+      lines.push(`\tvar typedResult ${goResultType}`);
+      lines.push('\tif err := json.Unmarshal(resBytes, &typedResult); err != nil {');
+      lines.push(`\t\treturn zero, &SpiProviderError{Code: "SCHEMA_MISMATCH", Message: fmt.Sprintf("decode typed result for %s: %v", ${goLit(op.name)}, err)}`);
+      lines.push('\t}');
+      lines.push('\treturn typedResult, nil');
+      lines.push('}', '');
     }
-    void ctx;
     return lines.join('\n');
   }
 
@@ -1434,8 +1508,27 @@ export class GoTarget implements LanguageTarget {
       header,
       `package ${pkg}`,
       '',
-      'import "fmt"',
-      '',
+    ];
+    if (ir.operations.length > 0) {
+      lines.push(
+        'import (',
+        '\t"encoding/json"',
+        '\t"errors"',
+        '\t"fmt"',
+        '\t"strings"',
+        ')',
+        '',
+      );
+    } else {
+      lines.push(
+        'import (',
+        '\t"errors"',
+        '\t"fmt"',
+        ')',
+        '',
+      );
+    }
+    lines.push(
       `type ${p}ProviderBase struct {`,
       '\tHandlers map[string]OpHandler',
       '}',
@@ -1445,6 +1538,54 @@ export class GoTarget implements LanguageTarget {
       '\t\thandlers = map[string]OpHandler{}',
       '\t}',
       `\treturn &${p}ProviderBase{Handlers: handlers}`,
+      '}',
+      '',
+      `type ${p}TypedHandlers struct {`,
+    );
+    for (const op of ir.operations) {
+      const goParamsType = ctx.renderType(op.paramsType);
+      const goResultType = ctx.renderType(op.resultType);
+      lines.push(`\t${op.pascalName} func(params ${goParamsType}) (${goResultType}, error)`);
+    }
+    lines.push(
+      '}',
+      '',
+      `func NewTyped${p}ProviderBase(typed ${p}TypedHandlers) *${p}ProviderBase {`,
+      '\thandlers := map[string]OpHandler{}',
+    );
+    for (const op of ir.operations) {
+      const goParamsType = ctx.renderType(op.paramsType);
+      lines.push(`\tif typed.${op.pascalName} != nil {`);
+      lines.push(`\t\tfn := typed.${op.pascalName}`);
+      lines.push(`\t\thandlers[${goLit(op.name)}] = func(params map[string]interface{}) (interface{}, error) {`);
+      lines.push('\t\t\tif params == nil {');
+      lines.push('\t\t\t\tparams = map[string]interface{}{}');
+      lines.push('\t\t\t}');
+      lines.push(`\t\t\tif errs := Validate${p}${op.pascalName}Params(params, "params"); len(errs) > 0 {`);
+      lines.push('\t\t\t\treturn nil, &SpiProviderError{Code: "INVALID_PARAMS", Message: strings.Join(errs, "; ")}');
+      lines.push('\t\t\t}');
+      lines.push('\t\t\trawBytes, err := json.Marshal(params)');
+      lines.push('\t\t\tif err != nil {');
+      lines.push(`\t\t\t\treturn nil, &SpiProviderError{Code: "INVALID_PARAMS", Message: fmt.Sprintf("marshal params for %s: %v", ${goLit(op.name)}, err)}`);
+      lines.push('\t\t\t}');
+      lines.push(`\t\t\tvar typedParams ${goParamsType}`);
+      lines.push('\t\t\tif err := json.Unmarshal(rawBytes, &typedParams); err != nil {');
+      lines.push(`\t\t\t\treturn nil, &SpiProviderError{Code: "INVALID_PARAMS", Message: fmt.Sprintf("decode params for %s: %v", ${goLit(op.name)}, err)}`);
+      lines.push('\t\t\t}');
+      lines.push('\t\t\tres, err := fn(typedParams)');
+      lines.push('\t\t\tif err != nil {');
+      lines.push('\t\t\t\tvar spiErr *SpiProviderError');
+      lines.push('\t\t\t\tif errors.As(err, &spiErr) {');
+      lines.push('\t\t\t\t\treturn nil, spiErr');
+      lines.push('\t\t\t\t}');
+      lines.push('\t\t\t\treturn nil, &SpiProviderError{Code: "INTERNAL", Message: err.Error()}');
+      lines.push('\t\t\t}');
+      lines.push('\t\t\treturn res, nil');
+      lines.push('\t\t}');
+      lines.push('\t}');
+    }
+    lines.push(
+      `\treturn New${p}ProviderBase(handlers)`,
       '}',
       '',
       `func (b *${p}ProviderBase) Handle(op string, params map[string]interface{}) (interface{}, error) {`,
@@ -1462,8 +1603,27 @@ export class GoTarget implements LanguageTarget {
       '\tRunExecProvider(providerID, b.Handlers)',
       '}',
       '',
-    ];
-    void ctx;
+      `type direct${p}ProviderInvoker struct {`,
+      `\tprovider *${p}ProviderBase`,
+      '}',
+      '',
+      `func (d *direct${p}ProviderInvoker) Invoke(op string, params map[string]interface{}) (*WireResponse, error) {`,
+      '\tres, err := d.provider.Handle(op, params)',
+      '\tif err != nil {',
+      '\t\tvar spiErr *SpiProviderError',
+      '\t\tif errors.As(err, &spiErr) {',
+      '\t\t\treturn &WireResponse{SPI: SpiVersion, ID: "direct", OK: false, Provider: "direct", Error: spiErr}, nil',
+      '\t\t}',
+      '\t\treturn &WireResponse{SPI: SpiVersion, ID: "direct", OK: false, Provider: "direct", Error: &SpiProviderError{Code: "INTERNAL", Message: err.Error()}}, nil',
+      '\t}',
+      '\treturn &WireResponse{SPI: SpiVersion, ID: "direct", OK: true, Provider: "direct", Result: res}, nil',
+      '}',
+      '',
+      `func (b *${p}ProviderBase) AsInvoker() ${p}TransportInvoker {`,
+      `\treturn &direct${p}ProviderInvoker{provider: b}`,
+      '}',
+      '',
+    );
     return lines.join('\n');
   }
 

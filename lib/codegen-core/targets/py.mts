@@ -144,6 +144,46 @@ function pyLit(val: string): string {
   return JSON.stringify(val);
 }
 
+function renderPyFromDictExpr(
+  rawExpr: string,
+  type: IrType,
+  modelsByName: ReadonlyMap<string, IrModel>,
+): string {
+  switch (type.kind) {
+    case 'ref': {
+      const target = modelsByName.get(type.name);
+      if (target?.kind === 'named-struct') {
+        return `(${target.name}.from_dict(${rawExpr}) if isinstance(${rawExpr}, dict) else ${rawExpr})`;
+      }
+      if (target?.kind === 'closed-enum') {
+        const valuesConst = `${toSnakeCase(target.name).toUpperCase()}_VALUES`;
+        return `(${target.name}(${rawExpr}) if isinstance(${rawExpr}, str) and ${rawExpr} in ${valuesConst} else ${rawExpr})`;
+      }
+      return rawExpr;
+    }
+    case 'nullable': {
+      const inner = renderPyFromDictExpr(rawExpr, type.innerType, modelsByName);
+      if (inner === rawExpr) return rawExpr;
+      return `(None if ${rawExpr} is None else ${inner})`;
+    }
+    case 'list': {
+      const itemExpr = renderPyFromDictExpr('_item', type.elementType, modelsByName);
+      if (itemExpr === '_item') return rawExpr;
+      return `([${itemExpr} for _item in ${rawExpr}] if isinstance(${rawExpr}, list) else ${rawExpr})`;
+    }
+    case 'map': {
+      const valExpr = renderPyFromDictExpr('_val', type.valueType, modelsByName);
+      if (valExpr === '_val') return rawExpr;
+      return `({str(_k): ${valExpr} for _k, _val in ${rawExpr}.items()} if isinstance(${rawExpr}, dict) else ${rawExpr})`;
+    }
+    case 'primitive':
+    case 'union':
+    case 'inline-struct':
+    case 'inline-enum':
+      return rawExpr;
+  }
+}
+
 function renderPyFieldValidator(expr: string, type: IrType, pathExpr: string, indent: string): string[] {
   const lines: string[] = [];
   switch (type.kind) {
@@ -966,6 +1006,7 @@ export class PythonTarget implements LanguageTarget {
   }
 
   emitStruct(model: IrNamedStructModel, ctx: EmitterContext): string {
+    const modelsByName = new Map<string, IrModel>(ctx.ir.models.map((m) => [m.name, m]));
     const lines: string[] = [];
     lines.push('@dataclass(frozen=True)');
     lines.push(`class ${model.name}:`);
@@ -995,7 +1036,8 @@ export class PythonTarget implements LanguageTarget {
       lines.push('        return cls(');
       for (const f of model.fields) {
         const pyAttr = toPyFieldName(f.name);
-        lines.push(`            ${pyAttr}=raw.get(${pyLit(f.name)}),  # type: ignore[arg-type]`);
+        const hydrated = renderPyFromDictExpr(`raw.get(${pyLit(f.name)})`, f.type, modelsByName);
+        lines.push(`            ${pyAttr}=${hydrated},  # type: ignore[arg-type]`);
       }
       lines.push('        )');
     }
@@ -1005,13 +1047,19 @@ export class PythonTarget implements LanguageTarget {
     for (const f of model.fields) {
       const pyAttr = toPyFieldName(f.name);
       if (f.required) {
-        lines.push(`        out[${pyLit(f.name)}] = self.${pyAttr}`);
+        lines.push(`        out[${pyLit(f.name)}] = _serialize_model_value(self.${pyAttr})`);
       } else {
         lines.push(`        if self.${pyAttr} is not None:`);
-        lines.push(`            out[${pyLit(f.name)}] = self.${pyAttr}`);
+        lines.push(`            out[${pyLit(f.name)}] = _serialize_model_value(self.${pyAttr})`);
       }
     }
     lines.push('        return out');
+    lines.push('');
+    lines.push('    def __getitem__(self, key: str) -> object:');
+    lines.push('        return self.to_dict()[key]');
+    lines.push('');
+    lines.push('    def __contains__(self, key: object) -> bool:');
+    lines.push('        return isinstance(key, str) and key in self.to_dict()');
     return lines.join('\n');
   }
 
@@ -1115,6 +1163,17 @@ export class PythonTarget implements LanguageTarget {
       'from dataclasses import dataclass',
       'from enum import Enum',
       '',
+      'def _serialize_model_value(val: object) -> object:',
+      '    if hasattr(val, "to_dict") and callable(getattr(val, "to_dict")):',
+      '        return val.to_dict()',
+      '    if isinstance(val, Enum):',
+      '        return val.value',
+      '    if isinstance(val, list):',
+      '        return [_serialize_model_value(item) for item in val]',
+      '    if isinstance(val, dict):',
+      '        return {str(k): _serialize_model_value(v) for k, v in val.items()}',
+      '    return val',
+      '',
     ];
     for (const model of ir.models) {
       if (model.kind === 'named-struct') parts.push(this.emitStruct(model, ctx), '');
@@ -1143,18 +1202,44 @@ export class PythonTarget implements LanguageTarget {
     }
     const cSnake = toSnakeCase(ir.contract.pascalName);
     for (const op of ir.operations) {
-      const fn = `validate_${cSnake}_${toSnakeCase(op.pascalName)}_result`;
-      if (emitted.has(fn)) continue;
-      emitted.add(fn);
-      lines.push(`def ${fn}(value: object, path: str = "$") -> list[str]:`);
-      if (op.resultModelName) {
-        lines.push(`    return validate_${toSnakeCase(op.resultModelName)}(value, path)`);
-      } else {
-        lines.push('    errors: list[str] = []');
-        lines.push(...renderPyFieldValidator('value', op.resultType, 'path', '    '));
-        lines.push('    return errors');
+      const opSnake = toSnakeCase(op.pascalName);
+      const paramsFn = `validate_${cSnake}_${opSnake}_params`;
+      if (!emitted.has(paramsFn)) {
+        emitted.add(paramsFn);
+        lines.push(`def ${paramsFn}(value: object, path: str = "$") -> list[str]:`);
+        if (op.paramsModelName) {
+          lines.push(`    return validate_${toSnakeCase(op.paramsModelName)}(value, path)`);
+        } else {
+          lines.push('    errors: list[str] = []');
+          lines.push(...renderPyFieldValidator('value', op.paramsType, 'path', '    '));
+          lines.push('    return errors');
+        }
+        lines.push('');
       }
-      lines.push('');
+      const shortParamsFn = `validate_${toSnakeCase(op.name)}_params`;
+      if (!emitted.has(shortParamsFn)) {
+        emitted.add(shortParamsFn);
+        lines.push(`${shortParamsFn} = ${paramsFn}`, '');
+      }
+
+      const fn = `validate_${cSnake}_${opSnake}_result`;
+      if (!emitted.has(fn)) {
+        emitted.add(fn);
+        lines.push(`def ${fn}(value: object, path: str = "$") -> list[str]:`);
+        if (op.resultModelName) {
+          lines.push(`    return validate_${toSnakeCase(op.resultModelName)}(value, path)`);
+        } else {
+          lines.push('    errors: list[str] = []');
+          lines.push(...renderPyFieldValidator('value', op.resultType, 'path', '    '));
+          lines.push('    return errors');
+        }
+        lines.push('');
+      }
+      const shortResultFn = `validate_${toSnakeCase(op.name)}_result`;
+      if (!emitted.has(shortResultFn)) {
+        emitted.add(shortResultFn);
+        lines.push(`${shortResultFn} = ${fn}`, '');
+      }
     }
     void ctx;
     return lines.join('\n');
@@ -1162,6 +1247,10 @@ export class PythonTarget implements LanguageTarget {
 
   emitConsumerPort(ir: ContractIR, ctx: EmitterContext): string {
     const p = ir.contract.pascalName;
+    const cSnake = toSnakeCase(p);
+    const modelsByName = new Map<string, IrModel>(ir.models.map((m) => [m.name, m]));
+    const modelImports = ['_serialize_model_value', ...ir.models.map((m) => m.name)];
+    const validatorImports = ir.operations.map((op) => `validate_${cSnake}_${toSnakeCase(op.pascalName)}_result`);
     const header = ctx.options.headerComment ?? `"""Auto-generated Python consumer port & SPI client for ${ir.contract.id}."""`;
     const lines: string[] = [
       header,
@@ -1171,9 +1260,13 @@ export class PythonTarget implements LanguageTarget {
       'from typing import Protocol',
       '',
       'try:',
-      '    from .spi_kernel import SpiContainer',
+      '    from .spi_kernel import SpiContainer, SpiProviderError',
+      `    from .models import ${modelImports.join(', ')}`,
+      ...(validatorImports.length > 0 ? [`    from .validators import ${validatorImports.join(', ')}`] : []),
       'except ImportError:',
-      '    from spi_kernel import SpiContainer',
+      '    from spi_kernel import SpiContainer, SpiProviderError',
+      `    from models import ${modelImports.join(', ')}`,
+      ...(validatorImports.length > 0 ? [`    from validators import ${validatorImports.join(', ')}`] : []),
       '',
       `class ${p}TransportInvoker(Protocol):`,
       '    def invoke(self, op: str, params: dict[str, object]) -> dict[str, object]: ...',
@@ -1190,13 +1283,54 @@ export class PythonTarget implements LanguageTarget {
       '',
     ];
     for (const op of ir.operations) {
-      lines.push(`    def ${toSnakeCase(op.name)}(self, params: dict[str, object] | None = None) -> dict[str, object]:`);
+      const opSnake = toSnakeCase(op.name);
+      const pyParamsType = ctx.renderType(op.paramsType);
+      const pyResultType = ctx.renderType(op.resultType);
+      const validatorFn = `validate_${cSnake}_${toSnakeCase(op.pascalName)}_result`;
+      const resultModel = op.resultModelName ? modelsByName.get(op.resultModelName) : undefined;
+
+      lines.push(`    def ${opSnake}(self, params: dict[str, object] | None = None) -> dict[str, object]:`);
       if (op.summary) lines.push(`        """${op.summary.replace(/"""/g, '\\"\\"\\"')}"""`);
       lines.push(`        return self.invoke(${pyLit(op.name)}, params or {})`);
+      lines.push('');
+
+      const typedParamSig = op.paramsModelName
+        ? `params: ${pyParamsType} | dict[str, object]`
+        : `params: ${pyParamsType} | None = None`;
+      lines.push(`    def ${opSnake}_typed(self, ${typedParamSig}) -> ${pyResultType}:`);
+      if (op.summary) lines.push(`        """Strongly-typed wrapper for ${op.name}."""`);
+      lines.push('        if params is None:');
+      lines.push('            raw_params: dict[str, object] = {}');
+      lines.push('        elif hasattr(params, "to_dict") and callable(getattr(params, "to_dict")):');
+      lines.push('            raw_params = params.to_dict()  # type: ignore[assignment]');
+      lines.push('        elif isinstance(params, dict):');
+      lines.push('            raw_params = {str(k): _serialize_model_value(v) for k, v in params.items()}');
+      lines.push('        else:');
+      lines.push(`            raise SpiProviderError("INVALID_PARAMS", f'Invalid params for "${op.name}"')`);
+      lines.push(`        resp = self.${opSnake}(raw_params)`);
+      lines.push('        if not isinstance(resp, dict) or not resp.get("ok"):');
+      lines.push('            err_obj = resp.get("error") if isinstance(resp, dict) else None');
+      lines.push('            code = str(err_obj.get("code") or "INTERNAL") if isinstance(err_obj, dict) else "INTERNAL"');
+      lines.push(`            msg = str(err_obj.get("message") or 'Operation "${op.name}" failed') if isinstance(err_obj, dict) else 'Operation "${op.name}" failed'`);
+      lines.push('            retryable = bool(err_obj.get("retryable", False)) if isinstance(err_obj, dict) else False');
+      lines.push('            raise SpiProviderError(code, msg, retryable=retryable)');
+      lines.push('        wire_result = _serialize_model_value(resp.get("result"))');
+      lines.push(`        errs = ${validatorFn}(wire_result, "result")`);
+      lines.push('        if errs:');
+      lines.push('            raise SpiProviderError("SCHEMA_MISMATCH", "; ".join(errs))');
+      if (resultModel?.kind === 'named-struct') {
+        lines.push(`        return ${resultModel.name}.from_dict(wire_result)  # type: ignore[arg-type]`);
+      } else if (resultModel?.kind === 'closed-enum') {
+        lines.push(`        return ${resultModel.name}(wire_result)  # type: ignore[arg-type]`);
+      } else {
+        lines.push('        return wire_result  # type: ignore[return-value]');
+      }
       lines.push('');
     }
     lines.push(`class Default${p}Client(${p}ConsumerPort):`);
     lines.push('    pass');
+    lines.push('');
+    lines.push(`${p}Client = Default${p}Client`);
     lines.push('');
     lines.push(`class Spi${p}Invoker:`);
     lines.push('    def __init__(self, container: SpiContainer | None = None, *, contract_range: str | None = None) -> None:');
@@ -1206,12 +1340,15 @@ export class PythonTarget implements LanguageTarget {
     lines.push('    def invoke(self, op: str, params: dict[str, object]) -> dict[str, object]:');
     lines.push(`        return self._container.invoke_singleton(${pyLit(ir.contract.id)}, op, params, contract_range=self._contract_range, fail_mode=${pyLit(ir.contract.failMode)})`);
     lines.push('');
-    void ctx;
     return lines.join('\n');
   }
 
   emitProviderBase(ir: ContractIR, ctx: EmitterContext): string {
     const p = ir.contract.pascalName;
+    const cSnake = toSnakeCase(p);
+    const modelsByName = new Map<string, IrModel>(ir.models.map((m) => [m.name, m]));
+    const modelImports = ['_serialize_model_value', ...ir.models.map((m) => m.name)];
+    const validatorImports = ir.operations.map((op) => `validate_${cSnake}_${toSnakeCase(op.pascalName)}_params`);
     const header = ctx.options.headerComment ?? `"""Auto-generated Python provider base for ${ir.contract.id} (v${ir.contract.version})."""`;
     const lines: string[] = [
       header,
@@ -1222,8 +1359,12 @@ export class PythonTarget implements LanguageTarget {
       '',
       'try:',
       '    from .spi_kernel import SpiProviderError, run_exec_provider',
+      `    from .models import ${modelImports.join(', ')}`,
+      ...(validatorImports.length > 0 ? [`    from .validators import ${validatorImports.join(', ')}`] : []),
       'except ImportError:',
       '    from spi_kernel import SpiProviderError, run_exec_provider',
+      `    from models import ${modelImports.join(', ')}`,
+      ...(validatorImports.length > 0 ? [`    from validators import ${validatorImports.join(', ')}`] : []),
       '',
       `${p}ProviderError = SpiProviderError`,
       '',
@@ -1244,8 +1385,72 @@ export class PythonTarget implements LanguageTarget {
       '    def run_stdio(self, provider_id: str) -> None:',
       '        run_exec_provider(provider_id, self.get_handlers())',
       '',
+      '    def as_invoker(self) -> object:',
+      '        provider = self',
+      '        class _DirectProviderInvoker:',
+      '            def invoke(self, op: str, params: dict[str, object]) -> dict[str, object]:',
+      '                try:',
+      '                    return {"ok": True, "provider": "direct", "result": provider.handle(op, params)}',
+      '                except SpiProviderError as exc:',
+      '                    return {',
+      '                        "ok": False,',
+      '                        "provider": "direct",',
+      '                        "error": {"code": exc.code, "message": exc.message, "retryable": exc.retryable},',
+      '                    }',
+      '                except Exception as exc:',
+      '                    return {',
+      '                        "ok": False,',
+      '                        "provider": "direct",',
+      '                        "error": {"code": "INTERNAL", "message": str(exc), "retryable": False},',
+      '                    }',
+      '        return _DirectProviderInvoker()',
+      '',
+      '    @classmethod',
     ];
-    void ctx;
+    if (ir.operations.length === 0) {
+      lines.push(`    def from_typed_handlers(cls) -> ${p}ProviderBase:`);
+      lines.push('        class _TypedProvider(cls):  # type: ignore[valid-type, misc]');
+      lines.push('            def get_handlers(self) -> dict[str, Callable[[dict[str, object]], object]]:');
+      lines.push('                return {}');
+      lines.push('        return _TypedProvider()');
+      lines.push('');
+    } else {
+      lines.push('    def from_typed_handlers(');
+      lines.push('        cls,');
+      lines.push('        *,');
+      for (const op of ir.operations) {
+        const argName = toPyFieldName(op.name);
+        const pyParamsType = ctx.renderType(op.paramsType);
+        const pyResultType = ctx.renderType(op.resultType);
+        lines.push(`        ${argName}: Callable[[${pyParamsType}], ${pyResultType} | dict[str, object]] | None = None,`);
+      }
+      lines.push(`    ) -> ${p}ProviderBase:`);
+      lines.push('        registered: dict[str, Callable[[dict[str, object]], object]] = {}');
+      for (const op of ir.operations) {
+        const argName = toPyFieldName(op.name);
+        const validatorFn = `validate_${cSnake}_${toSnakeCase(op.pascalName)}_params`;
+        const paramsModel = op.paramsModelName ? modelsByName.get(op.paramsModelName) : undefined;
+        lines.push(`        if ${argName} is not None:`);
+        lines.push(`            _fn_${argName} = ${argName}`);
+        lines.push(`            def _wrap_${argName}(raw_params: dict[str, object], _h=_fn_${argName}) -> object:`);
+        lines.push('                payload = dict(raw_params or {})');
+        lines.push(`                errs = ${validatorFn}(payload, "params")`);
+        lines.push('                if errs:');
+        lines.push(`                    raise ${p}ProviderError("INVALID_PARAMS", "; ".join(errs))`);
+        if (paramsModel?.kind === 'named-struct') {
+          lines.push(`                typed_params = ${paramsModel.name}.from_dict(payload)`);
+        } else {
+          lines.push('                typed_params = payload');
+        }
+        lines.push('                return _serialize_model_value(_h(typed_params))');
+        lines.push(`            registered[${pyLit(op.name)}] = _wrap_${argName}`);
+      }
+      lines.push('        class _TypedProvider(cls):  # type: ignore[valid-type, misc]');
+      lines.push('            def get_handlers(self) -> dict[str, Callable[[dict[str, object]], object]]:');
+      lines.push('                return dict(registered)');
+      lines.push('        return _TypedProvider()');
+      lines.push('');
+    }
     return lines.join('\n');
   }
 

@@ -192,6 +192,259 @@ export class FailFastDenyStrategy extends SpiPipelineStrategy<Record<string, unk
   }
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export class ParallelFailFastDenyStrategy extends SpiPipelineStrategy<Record<string, unknown>> {
+  override readonly policy = 'parallel-fail-fast-deny';
+
+  override async execute(
+    ctx: PipelineExecutionContext<Record<string, unknown>>,
+  ): Promise<PipelineInvocationResult<Record<string, unknown>>> {
+    if (ctx.candidates.length === 0) {
+      return {
+        ok: true,
+        contract: ctx.contract,
+        tier: ctx.tier,
+        shortCircuited: false,
+        stages: [],
+        verdict: { decision: 'allow', reason: null, ruleId: null, provider: null },
+      };
+    }
+
+    return new Promise<PipelineInvocationResult<Record<string, unknown>>>((resolve) => {
+      const total = ctx.candidates.length;
+      const settledByIndex = new Array<PipelineStageResult<Record<string, unknown>> | undefined>(total);
+      let settledCount = 0;
+      let resolved = false;
+
+      const collectSettledStages = (): PipelineStageResult<Record<string, unknown>>[] => {
+        const ordered: PipelineStageResult<Record<string, unknown>>[] = [];
+        for (let i = 0; i < total; i += 1) {
+          const st = settledByIndex[i];
+          if (st !== undefined) ordered.push(st);
+        }
+        return ordered;
+      };
+
+      ctx.candidates.forEach((entry, index) => {
+        let stagePromise: Promise<ProviderInvokeOutcome<Record<string, unknown>>>;
+        try {
+          stagePromise = Promise.resolve(ctx.runStage(entry, ctx.params));
+        } catch (syncErr: unknown) {
+          stagePromise = Promise.reject(syncErr);
+        }
+
+        const safePromise = stagePromise.catch(
+          (err: unknown): ProviderInvokeOutcome<Record<string, unknown>> => ({
+            ok: false,
+            provider: entry.id,
+            error: {
+              code: 'INTERNAL',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          }),
+        );
+        // Ensure zero unhandled rejections even if early-exit resolves first.
+        stagePromise.catch(() => {});
+
+        void safePromise.then((res) => {
+          if (resolved) return;
+
+          if (!res.ok) {
+            const decision: PolicyDecision = ctx.failMode === 'fail-closed' ? 'deny' : 'allow';
+            const st: PipelineStageResult<Record<string, unknown>> = {
+              provider: entry.id,
+              ok: false,
+              error: res.error,
+              decision,
+              reason: `Stage "${entry.id}" failed (${ctx.failMode}): ${res.error?.message || 'unknown error'}`,
+            };
+            settledByIndex[index] = st;
+            settledCount += 1;
+
+            if (decision === 'deny') {
+              resolved = true;
+              resolve({
+                ok: true,
+                contract: ctx.contract,
+                tier: ctx.tier,
+                shortCircuited: true,
+                stages: collectSettledStages(),
+                verdict: {
+                  decision: 'deny',
+                  reason: st.reason ?? null,
+                  provider: entry.id,
+                  failClosed: true,
+                },
+              });
+              return;
+            }
+          } else {
+            const rawDec = String(res.result?.decision || 'allow').toLowerCase();
+            const normalizedDec: PolicyDecision =
+              rawDec === 'forbidden' || rawDec === 'deny'
+                ? 'deny'
+                : rawDec === 'prompt' || rawDec === 'ask'
+                  ? 'ask'
+                  : 'allow';
+            const st: PipelineStageResult<Record<string, unknown>> = {
+              provider: entry.id,
+              ok: true,
+              transport: res.transport,
+              decision: normalizedDec,
+              result: res.result,
+            };
+            settledByIndex[index] = st;
+            settledCount += 1;
+
+            if (normalizedDec === 'deny') {
+              resolved = true;
+              resolve({
+                ok: true,
+                contract: ctx.contract,
+                tier: ctx.tier,
+                shortCircuited: true,
+                stages: collectSettledStages(),
+                verdict: {
+                  decision: 'deny',
+                  reason:
+                    (typeof res.result?.reason === 'string' && res.result.reason) ||
+                    (typeof res.result?.justification === 'string' && res.result.justification) ||
+                    `Denied by ${entry.id}`,
+                  ruleId: (typeof res.result?.ruleId === 'string' ? res.result.ruleId : null) || null,
+                  provider: entry.id,
+                },
+              });
+              return;
+            }
+          }
+
+          if (settledCount === total) {
+            resolved = true;
+            const stages = collectSettledStages();
+            const rank: Record<PolicyDecision, number> = { allow: 0, ask: 1, deny: 2 };
+            let finalDecision: PolicyDecision = 'allow';
+            let winningStage: PipelineStageResult<Record<string, unknown>> | null = null;
+            for (const st of stages) {
+              const dec = st.decision ?? 'allow';
+              if (rank[dec] > rank[finalDecision]) {
+                finalDecision = dec;
+                winningStage = st;
+              }
+            }
+            resolve({
+              ok: true,
+              contract: ctx.contract,
+              tier: ctx.tier,
+              shortCircuited: false,
+              stages,
+              verdict: {
+                decision: finalDecision,
+                reason:
+                  (typeof winningStage?.result?.reason === 'string' && winningStage.result.reason) ||
+                  (typeof winningStage?.result?.justification === 'string' && winningStage.result.justification) ||
+                  null,
+                ruleId: (typeof winningStage?.result?.ruleId === 'string' ? winningStage.result.ruleId : null) || null,
+                provider: winningStage?.provider || null,
+              },
+            });
+          }
+        });
+      });
+    });
+  }
+}
+
+export class DlpRedactChainStrategy extends SpiPipelineStrategy<Record<string, unknown>> {
+  override readonly policy = 'dlp-redact-chain';
+
+  override async execute(
+    ctx: PipelineExecutionContext<Record<string, unknown>>,
+  ): Promise<PipelineInvocationResult<Record<string, unknown>>> {
+    const stages: PipelineStageResult<Record<string, unknown>>[] = [];
+    let current: Record<string, unknown> = { ...(ctx.params || {}) };
+    let latestText: string | undefined = typeof current.text === 'string' ? current.text : undefined;
+    let latestPayload: Record<string, unknown> | undefined = isPlainRecord(current.payload)
+      ? current.payload
+      : undefined;
+    const findings: unknown[] = [];
+    let changed = false;
+    let clean = true;
+
+    for (const entry of ctx.candidates) {
+      const res = await ctx.runStage(entry, current);
+      stages.push({
+        provider: entry.id,
+        ok: res.ok,
+        transport: res.transport,
+        result: res.result,
+        error: res.error,
+      });
+      if (!res.ok) {
+        if (ctx.failMode === 'fail-closed') {
+          return { ok: false, contract: ctx.contract, tier: ctx.tier, stages, error: res.error };
+        }
+        continue;
+      }
+
+      const nextTextPatch =
+        typeof res.result?.redactedText === 'string' ? { text: res.result.redactedText } : {};
+      const nextPayloadPatch = isPlainRecord(res.result?.redactedPayload)
+        ? { payload: res.result.redactedPayload }
+        : {};
+      current = {
+        ...current,
+        ...nextTextPatch,
+        ...nextPayloadPatch,
+      };
+      if (typeof res.result?.redactedText === 'string') {
+        latestText = res.result.redactedText;
+      }
+      if (isPlainRecord(res.result?.redactedPayload)) {
+        latestPayload = res.result.redactedPayload;
+      }
+      if (Array.isArray(res.result?.findings)) {
+        findings.push(...res.result.findings);
+      }
+      if (res.result?.changed === true) {
+        changed = true;
+      }
+      if (res.result?.clean === false) {
+        clean = false;
+      }
+    }
+
+    if (findings.length > 0) {
+      clean = false;
+    }
+    if (typeof ctx.params?.text === 'string' && latestText !== undefined && latestText !== ctx.params.text) {
+      changed = true;
+    }
+
+    const synthesized: Record<string, unknown> = {
+      clean,
+      changed,
+      ...(latestText !== undefined ? { redactedText: latestText } : {}),
+      ...(latestPayload !== undefined ? { redactedPayload: latestPayload } : {}),
+      findings,
+      findingCount: findings.length,
+      provider: stages.map((s) => s.provider).join(' -> ') || 'pipeline',
+    };
+
+    return {
+      ok: true,
+      contract: ctx.contract,
+      tier: ctx.tier,
+      stages,
+      result: synthesized,
+      verdict: synthesized,
+      ...(latestPayload !== undefined ? { payload: latestPayload } : {}),
+    };
+  }
+}
+
 export class TransformChainStrategy extends SpiPipelineStrategy<Record<string, unknown>> {
   override readonly policy = 'transform-chain';
 
@@ -300,7 +553,9 @@ export class PipelineStrategyRegistry {
   static createDefault(): PipelineStrategyRegistry {
     return new PipelineStrategyRegistry()
       .register(new FailFastDenyStrategy())
+      .register(new ParallelFailFastDenyStrategy())
       .register(new TransformChainStrategy())
+      .register(new DlpRedactChainStrategy())
       .register(new FirstMatchStrategy());
   }
 

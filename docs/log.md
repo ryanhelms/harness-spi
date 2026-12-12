@@ -2,6 +2,18 @@
 
 ## 2026-12-11
 
+- Shipped the 10-part TypeScript framework performance, ergonomics, and polyglot codegen enhancement wave across `lib/`, `scripts/`, `catalog/`, and `test/`:
+  1. **Warm NDJSON Worker Pool (`lib/exec-pool.mts`, `lib/transports.mts`)**: persistent `.unref()`'d `ExecWorkerPool` with request-`id` correlation, file-`mtime` eviction, per-request timeout `SIGKILL` recovery, and automatic one-shot fallback.
+  2. **Persistent CLI Subprocess Worker (`scripts/harness-spi.mts` `worker-stdio`, `lib/mcp.mts`)**: warm `McpCliWorkerPool` preserving the strict zero-import `MCP -> CLI` seam while eliminating cold-spawn overhead and supporting per-call `envDelta`/`cwd` isolation.
+  3. **Single-Fetch Schema Validation & Parallel `compare` (`lib/validators.mts`, `lib/cli-core.mts`)**: pre-resolved `contractSpec` pass-through eliminating redundant Contract URI fetches + concurrent `Promise.all` candidate execution in `compare`.
+  4. **In-Memory `(ino, mtimeMs, size)` Descriptor & Bindings Cache (`lib/container.mts`)**: cached descriptor/bindings reads with dynamic health re-evaluation and explicit mutation invalidation (`clearContainerCache`).
+  5. **Zero-Boilerplate Provider Authoring (`lib/provider-base.mts`, `lib/client.mts`)**: `defineProvider<TContract>()` factory, `serveUnixSocket()`, `buildHybridUnixDescriptor()`, and self-managing `runMain()` (`--register`, `--unregister`, `--descriptor`, `--serve-unix`) with lazy `process.stdin` evaluation so non-stdio modes exit cleanly under piped runners.
+  6. **Declarative Multi-Provider Sync (`lib/cli-core.mts`, `scripts/harness-spi.mts`, `lib/mcp.mts`)**: `harness-spi providers sync-plugin` and `spi_plugin_sync` registering/pruning plugin descriptors directly from `capabilities.json`.
+  7. **Automatic Hybrid State Snapshotting (`lib/provider-base.mts`)**: `projectedOps`, `mutatingOps`, and atomic `refreshStateSnapshot()` on `HybridProviderBase`.
+  8. **Strongly-Typed Go & Python Codegen Services (`lib/codegen-core/targets/go.mts`, `lib/codegen-core/targets/py.mts`)**: `<Op>Typed` / `<op>_typed` client methods and `NewTyped<Contract>ProviderBase` / `from_typed_handlers` eliminating untyped map boilerplate.
+  9. **Per-Operation Pipeline Policies & Parallel Gatekeepers (`lib/strategies.mts`, `lib/ports.mts`, `catalog/src/contracts.mts`)**: `ParallelFailFastDenyStrategy` (`parallel-fail-fast-deny`), `DlpRedactChainStrategy` (`dlp-redact-chain`), and `ContractOperationSpec.pipelinePolicy`.
+  10. **Accurate `hybrid` Sub-Transport Health Checks (`lib/container.mts`)**: evaluates all configured `hybrid` sub-transports and reports `degradedTransports` when cold fallbacks remain healthy.
+
 - Fixed `dlp-sanitizer@0.1` `provider: "auto"` pipeline output synthesis in `lib/cli-core.mts` and `TransformChainStrategy` (`lib/strategies.mts`) so `scan-payload` aggregates stage findings into schema-valid `DlpScanResult` and `redact-payload` chains cumulative `redactedText`/`redactedPayload` across stages into schema-valid `DlpRedactResult`, with regression coverage in `test/all-contracts-dual-providers.test.mts`.
 
 - Added strictly-typed GoF/EIP reference providers under `examples/` (`examples/register-all.mts`, `structured-pii-dlp`, `local-cli-invoker`, `xdg-maildir-spool`, `community-ide-catalog`, `live-path-probe`, `local-plugin-auditor`, `markdown-rules-inspector`, and `local-keychain-vault`) so all 11 official contracts have dual real implementations; updated `lib/cli-core.mts` so explicit single-provider `collection` invocations validate `outputSchema`, added `spi.ping` handling in `SpiProviderBase.handleEnvelope` (`lib/provider-base.mts`), and expanded non-destructive Studio Playground `sampleParamsForOp` presets (`studio/main.ts` -> rebuilt `assets/studio.html`).

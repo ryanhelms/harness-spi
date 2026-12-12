@@ -48,6 +48,7 @@ import type {
   HealthCheckResult,
   InjectedProviderEntry,
   InjectedProvidersMap,
+  PermissionCheckResult,
   PipelineInvocationResult,
   PipelinePolicy,
   ProviderDescriptor,
@@ -141,11 +142,149 @@ export function readSpiConfig({ env = process.env }: { env?: NodeJS.ProcessEnv }
   } as SpiConfig;
 }
 
+// --- Stat-Invalidated In-Memory Caches for Descriptors, Directories & Bindings ---
+
+interface StatSignature {
+  readonly ino: number;
+  readonly mtimeMs: number;
+  readonly ctimeMs: number;
+  readonly size: number;
+  readonly mode: number;
+  readonly uid: number;
+  readonly isSymlink: boolean;
+}
+
+interface DirListingCacheEntry {
+  readonly ino: number;
+  readonly mtimeMs: number;
+  readonly ctimeMs: number;
+  readonly entries: readonly string[];
+}
+
+interface DescriptorFileCacheEntry {
+  readonly stat: StatSignature;
+  readonly descriptor: ProviderDescriptor | null;
+  readonly permissions: PermissionCheckResult;
+}
+
+interface UserBindingsCacheEntry {
+  readonly stat: StatSignature;
+  readonly bindings: UserBindingsFile;
+}
+
+interface WorkspaceBindingsCacheEntry {
+  readonly stat: StatSignature;
+  readonly record: WorkspaceBindingsRecord | null;
+}
+
+const DEFAULT_TRANSPORT_REGISTRY = TransportRegistry.createDefault();
+const contractsDirCache = new Map<string, DirListingCacheEntry>();
+const providersDirFilesCache = new Map<string, DirListingCacheEntry>();
+const descriptorFileCache = new Map<string, DescriptorFileCacheEntry>();
+const userBindingsCache = new Map<string, UserBindingsCacheEntry>();
+const workspaceBindingsCache = new Map<string, WorkspaceBindingsCacheEntry>();
+
+function readLstatSignature(filePath: string): StatSignature | null {
+  try {
+    const st = fs.lstatSync(filePath);
+    return {
+      ino: st.ino,
+      mtimeMs: st.mtimeMs,
+      ctimeMs: st.ctimeMs,
+      size: st.size,
+      mode: st.mode,
+      uid: st.uid,
+      isSymlink: st.isSymbolicLink(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function readDirStat(dirPath: string): fs.Stats | null {
+  try {
+    const st = fs.statSync(dirPath);
+    return st.isDirectory() ? st : null;
+  } catch {
+    return null;
+  }
+}
+
+function sameStatSignature(a: StatSignature, b: StatSignature): boolean {
+  return (
+    a.ino === b.ino &&
+    a.mtimeMs === b.mtimeMs &&
+    a.ctimeMs === b.ctimeMs &&
+    a.size === b.size &&
+    a.mode === b.mode &&
+    a.uid === b.uid &&
+    a.isSymlink === b.isSymlink
+  );
+}
+
+function cloneUserContracts(contracts: Record<string, UserContractBinding>): Record<string, UserContractBinding> {
+  const out: Record<string, UserContractBinding> = {};
+  for (const [key, val] of Object.entries(contracts)) {
+    out[key] = {
+      ...val,
+      ...(Array.isArray(val.order) ? { order: [...val.order] } : {}),
+      ...(Array.isArray(val.disabled) ? { disabled: [...val.disabled] } : {}),
+    };
+  }
+  return out;
+}
+
+function cloneWorkspaceBindings(
+  bindings: Record<string, WorkspaceContractBinding>,
+): Record<string, WorkspaceContractBinding> {
+  const out: Record<string, WorkspaceContractBinding> = {};
+  for (const [key, val] of Object.entries(bindings)) {
+    out[key] = {
+      ...val,
+      ...(Array.isArray(val.preferred) ? { preferred: [...val.preferred] } : {}),
+      ...(Array.isArray(val.order) ? { order: [...val.order] } : {}),
+      ...(Array.isArray(val.disabled) ? { disabled: [...val.disabled] } : {}),
+      ...(Array.isArray(val.require) ? { require: [...val.require] } : {}),
+    };
+  }
+  return out;
+}
+
+export function clearContainerCache(): void {
+  contractsDirCache.clear();
+  providersDirFilesCache.clear();
+  descriptorFileCache.clear();
+  userBindingsCache.clear();
+  workspaceBindingsCache.clear();
+}
+
 export function readUserBindings({ env = process.env }: { env?: NodeJS.ProcessEnv } = {}): UserBindingsFile {
-  const data = readJsonSafe<Partial<UserBindingsFile> | null>(spiBindingsPath(env), null);
-  return {
+  const file = path.resolve(spiBindingsPath(env));
+  const sig = readLstatSignature(file);
+  if (!sig) {
+    userBindingsCache.delete(file);
+    return { spiVersion: SPI_VERSION, contracts: {} };
+  }
+  const cached = userBindingsCache.get(file);
+  if (cached && sameStatSignature(cached.stat, sig)) {
+    return {
+      spiVersion: cached.bindings.spiVersion,
+      contracts: cloneUserContracts(cached.bindings.contracts),
+      ...(cached.bindings.updatedAt ? { updatedAt: cached.bindings.updatedAt } : {}),
+    };
+  }
+  const data = readJsonSafe<Partial<UserBindingsFile> | null>(file, null);
+  const contracts = data?.contracts && typeof data.contracts === 'object' ? data.contracts : {};
+  const normalized: UserBindingsFile = {
     spiVersion: SPI_VERSION,
-    contracts: data?.contracts && typeof data.contracts === 'object' ? data.contracts : {},
+    contracts: cloneUserContracts(contracts),
+    ...(typeof data?.updatedAt === 'string' ? { updatedAt: data.updatedAt } : {}),
+  };
+  userBindingsCache.set(file, { stat: sig, bindings: normalized });
+  return {
+    spiVersion: normalized.spiVersion,
+    contracts: cloneUserContracts(normalized.contracts),
+    ...(normalized.updatedAt ? { updatedAt: normalized.updatedAt } : {}),
   };
 }
 
@@ -153,12 +292,14 @@ export function writeUserBindings(
   bindings: Partial<UserBindingsFile>,
   { env = process.env }: { readonly env?: NodeJS.ProcessEnv } = {},
 ): WriteUserBindingsResult {
+  const file = path.resolve(spiBindingsPath(env));
   const payload: UserBindingsFile = {
     spiVersion: SPI_VERSION,
     contracts: bindings?.contracts && typeof bindings.contracts === 'object' ? bindings.contracts : {},
     updatedAt: new Date().toISOString(),
   };
-  writeJsonAtomic(spiBindingsPath(env), payload);
+  writeJsonAtomic(file, payload);
+  userBindingsCache.delete(file);
   return { ok: true, file: spiBindingsPath(env), bindings: payload };
 }
 
@@ -167,9 +308,36 @@ export function readWorkspaceBindings(
 ): WorkspaceBindingsRecord | null {
   if (!workspaceRoot) return null;
   const file = path.join(path.resolve(workspaceRoot), '.harness-spi.json');
+  const sig = readLstatSignature(file);
+  if (!sig) {
+    workspaceBindingsCache.delete(file);
+    return null;
+  }
+  const cached = workspaceBindingsCache.get(file);
+  if (cached && sameStatSignature(cached.stat, sig)) {
+    if (!cached.record) return null;
+    return {
+      file: cached.record.file,
+      bindings: cloneWorkspaceBindings(cached.record.bindings),
+      recommendedProviders: cached.record.recommendedProviders.map((item) => ({ ...item })),
+    };
+  }
   const data = readJsonSafe<Partial<WorkspaceBindingsFile> | null>(file, null);
-  if (!data || typeof data !== 'object') return null;
-  return { file, bindings: data.bindings || {}, recommendedProviders: data.recommendedProviders || [] };
+  if (!data || typeof data !== 'object') {
+    workspaceBindingsCache.set(file, { stat: sig, record: null });
+    return null;
+  }
+  const record: WorkspaceBindingsRecord = {
+    file,
+    bindings: cloneWorkspaceBindings(data.bindings || {}),
+    recommendedProviders: (data.recommendedProviders || []).map((item) => ({ ...item })),
+  };
+  workspaceBindingsCache.set(file, { stat: sig, record });
+  return {
+    file: record.file,
+    bindings: cloneWorkspaceBindings(record.bindings),
+    recommendedProviders: record.recommendedProviders.map((item) => ({ ...item })),
+  };
 }
 
 export interface BindContractOptions {
@@ -224,6 +392,7 @@ export function bindContract(
     if (Array.isArray(disabled)) next.disabled = disabled.map((id) => assertValidProviderId(id));
     current.bindings[contractId] = next;
     fs.writeFileSync(file, `${JSON.stringify(current, null, 2)}\n`, 'utf8');
+    workspaceBindingsCache.delete(file);
     return { ok: true, scope: 'workspace', file, contract: contractId, binding: next };
   }
 
@@ -242,51 +411,132 @@ export function bindContract(
   if (failMode) next.failMode = failMode;
   current.contracts[contractId] = next;
   const saved = writeUserBindings(current, { env });
+  userBindingsCache.delete(path.resolve(saved.file));
   return { ok: true, scope: 'user', file: saved.file, contract: contractId, binding: next };
 }
 
 export function listRegisteredContracts({ env = process.env }: { env?: NodeJS.ProcessEnv } = {}): string[] {
-  const dir = path.join(resolveSpiHome(env), 'contracts');
-  if (!fs.existsSync(dir)) return [];
+  const dir = path.resolve(resolveSpiHome(env), 'contracts');
+  const dirStat = readDirStat(dir);
+  if (!dirStat) {
+    contractsDirCache.delete(dir);
+    return [];
+  }
+  const cached = contractsDirCache.get(dir);
+  if (cached && cached.ino === dirStat.ino && cached.mtimeMs === dirStat.mtimeMs && cached.ctimeMs === dirStat.ctimeMs) {
+    return [...cached.entries];
+  }
   const out: string[] = [];
   for (const ent of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
     if (!ent.isDirectory()) continue;
     out.push(ent.name.replace(/__/g, '/'));
   }
-  return out;
+  contractsDirCache.set(dir, {
+    ino: dirStat.ino,
+    mtimeMs: dirStat.mtimeMs,
+    ctimeMs: dirStat.ctimeMs,
+    entries: out,
+  });
+  return [...out];
 }
 
 export function checkDescriptorHealth(
   descriptor: ProviderDescriptor,
   env: NodeJS.ProcessEnv = process.env,
-  transports: TransportRegistry = TransportRegistry.createDefault(),
+  transports: TransportRegistry = DEFAULT_TRANSPORT_REGISTRY,
 ): HealthCheckResult {
-  if (descriptor.health?.mode === 'file-exists' && descriptor.health.path) {
+  if (
+    (descriptor.health?.mode === 'file-exists' || descriptor.health?.mode === 'socket-exists') &&
+    descriptor.health.path
+  ) {
     const p = expandTilde(descriptor.health.path, env);
-    if (!fs.existsSync(p)) return { ok: false, status: 'stale', reason: `missing file: ${p}` };
-  }
-
-  const kindsToCheck =
-    descriptor.transport === 'hybrid'
-      ? Object.keys(descriptor.transports || {})
-      : [descriptor.transport];
-
-  let foundAnyConfig = false;
-  for (const kind of kindsToCheck) {
-    const driver = transports.get(kind);
-    const cfg = driver ? driver.extractConfig(descriptor) : (descriptor as unknown as Record<string, unknown>)[kind] ?? descriptor.transports?.[kind];
-    if (cfg !== null && cfg !== undefined) {
-      foundAnyConfig = true;
-      if (driver && descriptor.transport !== 'hybrid') {
-        const res = driver.checkHealth(cfg, env);
-        if (!res.ok) return res;
-      }
+    if (!fs.existsSync(p)) {
+      const label = descriptor.health.mode === 'socket-exists' ? 'missing socket' : 'missing file';
+      return { ok: false, status: 'stale', reason: `${label}: ${p}` };
     }
   }
-  if (!foundAnyConfig) {
+
+  if (descriptor.transport === 'hybrid') {
+    const kindsToCheck = Object.keys(descriptor.transports || {});
+    let foundAnyConfig = false;
+    let checkedDrivers = 0;
+    const healthyKinds: string[] = [];
+    const unhealthyKinds: string[] = [];
+    const reasons: string[] = [];
+
+    for (const kind of kindsToCheck) {
+      const driver = transports.get(kind);
+      const cfg = driver ? driver.extractConfig(descriptor) : descriptor.transports?.[kind];
+      if (cfg === null || cfg === undefined) continue;
+      foundAnyConfig = true;
+      if (driver) {
+        checkedDrivers += 1;
+        const res = driver.checkHealth(cfg, env);
+        if (res.ok) {
+          healthyKinds.push(kind);
+        } else {
+          unhealthyKinds.push(kind);
+          reasons.push(res.reason ? `${kind}: ${res.reason}` : `${kind}: ${res.status}`);
+        }
+      }
+    }
+
+    if (!foundAnyConfig) {
+      return { ok: false, status: 'invalid', reason: 'no transport configuration present' };
+    }
+    if (healthyKinds.length > 0) {
+      return unhealthyKinds.length > 0
+        ? { ok: true, status: 'healthy', degradedTransports: unhealthyKinds }
+        : { ok: true, status: 'healthy' };
+    }
+    if (checkedDrivers > 0) {
+      return {
+        ok: false,
+        status: 'stale',
+        reason: reasons.join('; '),
+        degradedTransports: unhealthyKinds,
+      };
+    }
+    return { ok: true, status: 'healthy' };
+  }
+
+  const kind = descriptor.transport;
+  const driver = transports.get(kind);
+  const cfg = driver
+    ? driver.extractConfig(descriptor)
+    : (descriptor as unknown as Record<string, unknown>)[kind] ?? descriptor.transports?.[kind];
+  if (cfg === null || cfg === undefined) {
     return { ok: false, status: 'invalid', reason: 'no transport configuration present' };
   }
+  if (driver) {
+    const res = driver.checkHealth(cfg, env);
+    if (!res.ok) return res;
+  }
   return { ok: true, status: 'healthy' };
+}
+
+function listProviderFilesCached(dir: string): readonly string[] {
+  const dirStat = readDirStat(dir);
+  if (!dirStat) {
+    providersDirFilesCache.delete(dir);
+    return [];
+  }
+  const cached = providersDirFilesCache.get(dir);
+  if (cached && cached.ino === dirStat.ino && cached.mtimeMs === dirStat.mtimeMs && cached.ctimeMs === dirStat.ctimeMs) {
+    return cached.entries;
+  }
+  const files: string[] = [];
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!ent.isFile() || !ent.name.endsWith('.json')) continue;
+    files.push(ent.name);
+  }
+  providersDirFilesCache.set(dir, {
+    ino: dirStat.ino,
+    mtimeMs: dirStat.mtimeMs,
+    ctimeMs: dirStat.ctimeMs,
+    entries: files,
+  });
+  return files;
 }
 
 export function listProviders(
@@ -295,18 +545,29 @@ export function listProviders(
 ): ProviderEntry[] {
   const contracts = contractId ? [assertValidContractId(contractId)] : listRegisteredContracts({ env });
   const results: ProviderEntry[] = [];
-  const tReg = transports ?? TransportRegistry.createDefault();
+  const tReg = transports ?? DEFAULT_TRANSPORT_REGISTRY;
   for (const cid of contracts) {
-    const dir = contractProvidersDir(cid, env);
-    if (!fs.existsSync(dir)) continue;
-    for (const ent of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (!ent.isFile() || !ent.name.endsWith('.json')) continue;
-      const file = path.join(dir, ent.name);
-      const descriptor = readJsonSafe<ProviderDescriptor | null>(file, null);
+    const dir = path.resolve(contractProvidersDir(cid, env));
+    const fileNames = listProviderFilesCached(dir);
+    for (const fileName of fileNames) {
+      const file = path.join(dir, fileName);
+      const sig = readLstatSignature(file);
+      if (!sig) {
+        descriptorFileCache.delete(file);
+        providersDirFilesCache.delete(dir);
+        continue;
+      }
+      let cachedEntry = descriptorFileCache.get(file);
+      if (!cachedEntry || !sameStatSignature(cachedEntry.stat, sig)) {
+        const parsed = readJsonSafe<ProviderDescriptor | null>(file, null);
+        const permissions = checkDescriptorPermissions(file);
+        cachedEntry = { stat: sig, descriptor: parsed, permissions };
+        descriptorFileCache.set(file, cachedEntry);
+      }
+      const { descriptor, permissions } = cachedEntry;
       if (!descriptor || typeof descriptor !== 'object' || !descriptor.id || descriptor.contract !== cid) continue;
-      const perm = checkDescriptorPermissions(file);
       const health = checkDescriptorHealth(descriptor, env, tReg);
-      results.push({ contract: cid, id: descriptor.id, file, descriptor, permissions: perm, health });
+      results.push({ contract: cid, id: descriptor.id, file, descriptor, permissions, health });
     }
   }
   return results;
@@ -370,8 +631,12 @@ export function registerProvider(
       registeredAt: new Date().toISOString(),
     },
   };
-  const file = path.join(contractProvidersDir(normalized.contract, env), `${normalized.id}.json`);
+  const providersDir = path.resolve(contractProvidersDir(normalized.contract, env));
+  const file = path.join(providersDir, `${normalized.id}.json`);
   writeJsonAtomic(file, normalized);
+  contractsDirCache.delete(path.resolve(resolveSpiHome(env), 'contracts'));
+  providersDirFilesCache.delete(providersDir);
+  descriptorFileCache.delete(file);
   return { ok: true, file, descriptor: normalized };
 }
 
@@ -382,9 +647,13 @@ export function unregisterProvider(
 ): UnregisterProviderResult {
   assertValidContractId(contractId);
   assertValidProviderId(providerId);
-  const file = path.join(contractProvidersDir(contractId, env), `${providerId}.json`);
+  const providersDir = path.resolve(contractProvidersDir(contractId, env));
+  const file = path.join(providersDir, `${providerId}.json`);
   if (!fs.existsSync(file)) return { ok: false, error: `Provider "${providerId}" not found for ${contractId}` };
   fs.unlinkSync(file);
+  contractsDirCache.delete(path.resolve(resolveSpiHome(env), 'contracts'));
+  providersDirFilesCache.delete(providersDir);
+  descriptorFileCache.delete(file);
   return { ok: true, contract: contractId, id: providerId, removed: file };
 }
 

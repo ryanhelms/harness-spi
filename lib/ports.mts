@@ -128,12 +128,19 @@ export class CollectionPort<TContract extends SpiContractDef> extends SpiContrac
 
 export interface PipelinePortOptions<TContract extends SpiContractDef> extends ContractPortOptions {
   readonly policy?: PipelinePolicy;
+  readonly operationPolicies?: Partial<Record<Extract<keyof TContract['operations'], string>, PipelinePolicy>>;
   readonly fallback?: FallbackFn<TContract>;
+}
+
+export interface PipelineCallOptions {
+  readonly policy?: PipelinePolicy;
 }
 
 export class PipelinePort<TContract extends SpiContractDef> extends SpiContractPort<TContract> {
   override readonly cardinality = 'pipeline' as const;
   readonly policy: PipelinePolicy;
+  readonly operationPolicies?: Partial<Record<Extract<keyof TContract['operations'], string>, PipelinePolicy>>;
+  private readonly opts: PipelinePortOptions<TContract>;
   private fallbackFn?: FallbackFn<TContract>;
 
   constructor(
@@ -142,7 +149,9 @@ export class PipelinePort<TContract extends SpiContractDef> extends SpiContractP
     options: PipelinePortOptions<TContract> = {},
   ) {
     super(contract, container, { failMode: 'fail-closed', ...options });
+    this.opts = options;
     this.policy = options.policy ?? 'fail-fast-deny';
+    this.operationPolicies = options.operationPolicies;
     this.fallbackFn = options.fallback;
   }
 
@@ -154,13 +163,21 @@ export class PipelinePort<TContract extends SpiContractDef> extends SpiContractP
   invoke<TOp extends Extract<keyof TContract['operations'], string>>(
     op: TOp,
     params: TContract['operations'][TOp]['params'],
+    callOpts?: PipelineCallOptions,
   ): Promise<PipelineInvocationResult<TContract['operations'][TOp]['result']>> {
+    const policy: PipelinePolicy =
+      callOpts?.policy ??
+      this.opts.operationPolicies?.[op] ??
+      this.opts.policy ??
+      (this.contract === 'dlp-sanitizer@0.1' && op === 'redact-payload'
+        ? 'dlp-redact-chain'
+        : this.policy);
     return this.container.invokePipeline<TContract['operations'][TOp]['result']>(
       this.contract,
       op,
       params as Record<string, unknown>,
       {
-        policy: this.policy,
+        policy,
         failMode: this.failMode,
         contractRange: this.contractRange,
         requiredFeatures: this.requiredFeatures,
