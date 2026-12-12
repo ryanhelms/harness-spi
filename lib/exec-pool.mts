@@ -324,7 +324,7 @@ function classifyExecStdinMode(command: string, args: readonly string[], mtimeSi
       return remember('eof-oneshot');
     }
     if (
-      /serveStdio|ExecProviderBase|HybridProviderBase|SpiProviderBase|readline|stdin\.on\s*\(|for\s+await\s*\(/.test(
+      /serveStdio|defineProvider|runMain|ExecProviderBase|HybridProviderBase|SpiProviderBase|readline|stdin\.on\s*\(|for\s+await\s*\(/.test(
         sample,
       )
     ) {

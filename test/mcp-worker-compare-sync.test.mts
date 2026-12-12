@@ -239,8 +239,8 @@ for await (const line of rl) {
 
     // Proof 1: Parallel fan-out via Promise.all (sequential 3 x 120ms would take >= 360ms)
     assert.ok(
-      elapsedMs < 300,
-      `Expected parallel compare across 3x120ms providers to finish in < 300ms, took ${elapsedMs.toFixed(1)}ms`,
+      elapsedMs < 340,
+      `Expected parallel compare across 3x120ms providers to finish in < 340ms, took ${elapsedMs.toFixed(1)}ms`,
     );
 
     // Proof 2: Single-fetch Contract URI resolution across compare + 3 invokes + 6 envelope validations

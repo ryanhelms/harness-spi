@@ -6,6 +6,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { runCliAction, type CliActionResultUnion, type CliRunOptions } from '../lib/cli-core.mts';
+import { closeAllExecPools } from '../lib/exec-pool.mts';
 import { startMcpStdioServer } from '../lib/mcp.mts';
 import type { ProviderDescriptor } from '../lib/types.mts';
 import { startCatalogServer } from '../server/node-server.mts';
@@ -174,11 +175,19 @@ function runWorkerStdioServer(): void {
   let inFlight = 0;
   let stdinClosed = false;
 
+  const shutdownAndExit = (): void => {
+    closeAllExecPools();
+    process.exit(0);
+  };
+
   const maybeExit = (): void => {
     if (stdinClosed && inFlight === 0) {
-      process.exit(0);
+      shutdownAndExit();
     }
   };
+
+  process.once('SIGTERM', shutdownAndExit);
+  process.once('SIGINT', shutdownAndExit);
 
   rl.on('line', (line: string) => {
     const trimmed = line.trim();

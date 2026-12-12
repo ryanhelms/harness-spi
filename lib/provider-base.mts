@@ -517,17 +517,17 @@ export abstract class SpiProviderBase<TContract extends SpiContractDef> {
     }
 
     const env = opts?.env ?? process.env;
-    const output = opts?.stdout ?? process.stdout;
-    const input = opts?.stdin ?? process.stdin;
     const effectiveArgv = argv ?? process.argv.slice(2);
 
     if (effectiveArgv.includes('--descriptor')) {
+      const output = opts?.stdout ?? process.stdout;
       const descriptor = this.buildDescriptor();
       output.write(`${JSON.stringify(descriptor, null, 2)}\n`);
       return { executed: true, mode: 'descriptor', descriptor };
     }
 
     if (effectiveArgv.includes('--unregister')) {
+      const output = opts?.stdout ?? process.stdout;
       const unregistration = this.unregister({ env });
       output.write(`${JSON.stringify(unregistration, null, 2)}\n`);
       return { executed: true, mode: 'unregister', unregistration };
@@ -566,12 +566,13 @@ export abstract class SpiProviderBase<TContract extends SpiContractDef> {
     }
 
     if (effectiveArgv.includes('--register')) {
+      const output = opts?.stdout ?? process.stdout;
       const registration = this.register({ env });
       output.write(`${JSON.stringify(registration, null, 2)}\n`);
       return { executed: true, mode: 'register', registration };
     }
 
-    await this.serveStdio(input, output);
+    await this.serveStdio(opts?.stdin ?? process.stdin, opts?.stdout ?? process.stdout);
     return { executed: true, mode: 'stdio' };
   }
 }
